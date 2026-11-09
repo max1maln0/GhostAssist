@@ -1,6 +1,6 @@
 # Stage 4.2.2 — Live Conversation Engine
 
-Проверка 9 ноября 2026 на Windows 11. Базовый SHA `21d0c041347139405d8c74772a4dba9de4526955`. Проверяемая реализация и тесты на `801e5953ff07f152f43f2dc009487e18142ced8f`.
+Проверка 9 ноября 2026 на Windows 11. Базовый SHA `21d0c041347139405d8c74772a4dba9de4526955`. Последняя регрессия детектора на `120bc54dc0772912b644ef25de2fc702aa831102`.
 
 ## Архитектура и матрица
 
@@ -40,6 +40,8 @@ Gemini Live открывает постоянное соединение с tran
 ### CI
 
 После изменения назначений Live полный GUI-прогон обнаружил конфликт старого тестового сочетания с новым Ctrl+Shift+F8. Тест переведён на свободное сочетание и теперь проверяет отсутствие предупреждения. [Успешный Windows CI для Dashboard и Live, `9ef41c78144428b3183d8020a9bbd884669169a4`](https://github.com/max1maln0/GhostAssist/actions/runs/42587309780)
+
+Python 3.10 использует google-genai 2.33. Проверка транспорта проходит с этой версией. Минимум 2.34 исключал Python 3.10 на шаге установки, поэтому оставлен совместимый минимум 2.33. [Лог несовместимости](https://github.com/max1maln0/GhostAssist/actions/runs/42588405027/job/129063708589#step:4:18)
 
 Актуальный статус проверяется по SHA в [Windows tests](https://github.com/max1maln0/GhostAssist/actions/workflows/windows-tests.yml?query=branch%3Afeat%2Fstage4-multi-provider-ai). Команды воспроизведения:
 
