@@ -88,6 +88,7 @@ class QuestionDetector:
                 else self.pending.rstrip(" .…,") + " " + text
             )
         else:
+            self.pending = ""
             combined = text
             self.started = now
         if self.classify(combined) is Decision.IGNORE:

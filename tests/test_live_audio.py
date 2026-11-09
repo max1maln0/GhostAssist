@@ -34,6 +34,14 @@ class QuestionTests(unittest.TestCase):
         self.assertIsNone(detector.take(6))
         self.assertEqual(detector.duplicates, 1)
 
+    def test_expired_fragment_does_not_join_unrelated_speech(self):
+        detector = QuestionDetector()
+        detector.add("Расскажи про...", 1)
+        detector.add("Я включил камеру", 10)
+        detector.add("новый микрофон работает", 11)
+        self.assertIsNone(detector.take(12))
+        self.assertEqual(detector.pending, "")
+
 
 class LiveControllerTests(unittest.TestCase):
     def setUp(self):
