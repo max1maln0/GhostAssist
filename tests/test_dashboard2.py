@@ -19,6 +19,11 @@ class ServiceDashboardTests(unittest.TestCase):
             ("state", ["INTERVIEW", True, False, True]),
         )
         self.assertEqual(parse_status(b"GHOST_SESSION 3 4"), ("session", (3, 4)))
+        self.assertEqual(
+            parse_status(b"GHOST_LIVE live_auto listening"),
+            ("conversation", ("live_auto", "listening")),
+        )
+        self.assertIsNone(parse_status(b"GHOST_LIVE live_auto private"))
 
     def test_bounded_status_reader_drops_large_lines(self):
         process = SimpleNamespace(
@@ -69,12 +74,18 @@ class ServiceDashboardTests(unittest.TestCase):
                 toggle_visibility=object(), toggle_dock_position=object()
             ),
             switch_mode=object(),
+            controller=SimpleNamespace(
+                start_live=object(),
+                pause_live=object(),
+                stop_live=object(),
+                answer_latest=object(),
+            ),
             close=object(),
         )
         thread = Thread(target=GhostAssistApp.watch_parent, args=(app, reader))
         try:
             thread.start()
-            os.write(writer, b"HDM")
+            os.write(writer, b"HDMBPEA")
             os.close(writer)
             writer = None
             thread.join(2)
@@ -85,6 +96,10 @@ class ServiceDashboardTests(unittest.TestCase):
                     app.hud.toggle_visibility,
                     app.hud.toggle_dock_position,
                     app.switch_mode,
+                    app.controller.start_live,
+                    app.controller.pause_live,
+                    app.controller.stop_live,
+                    app.controller.answer_latest,
                     app.close,
                 ],
             )

@@ -78,6 +78,7 @@ def build_dependencies(settings, *, registry=None, generation=None, transcriptio
         streaming_stt=(
             GeminiLiveSTT(settings)
             if transcriber.binding.provider_id == "gemini"
+            and settings.gemini_live_enabled
             and settings.gemini_api_key.get_secret_value()
             else None
         ),

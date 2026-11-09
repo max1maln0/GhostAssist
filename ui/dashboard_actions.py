@@ -300,12 +300,18 @@ class SettingsActions:
         if self.device_jobs.busy:
             return
         self.refresh_devices_button.configure(state="disabled")
+        source = self.variable("AUDIO_SOURCE").get()
 
         def scan():
+            if source == "microphone":
+                return self.audio_capture.list_devices(source)
             return self.audio_capture.list_devices()
 
         def finished(devices, error):
             self.refresh_devices_button.configure(state="normal")
+            if self.variable("AUDIO_SOURCE").get() != source:
+                self._refresh_devices()
+                return
             devices = devices or []
             selected = self.variable("AUDIO_DEVICE").get()
             self.device_combo.configure(values=["По умолчанию", *devices])
@@ -313,8 +319,31 @@ class SettingsActions:
             message = error or (
                 "Выбранное устройство недоступно. Выберите другое или устройство по умолчанию."
                 if selected and selected not in devices
-                else f"Доступно loopback-устройств: {len(devices)}"
+                else f"Доступно устройств: {len(devices)}"
             )
             self.device_status.configure(text=message)
 
         self.device_jobs.submit(scan, finished)
+
+    def _check_audio_device(self):
+        if self.device_jobs.busy:
+            return
+        if self.live_state and self.live_state[3]:
+            self.set_error("Остановите запись перед проверкой устройства.")
+            return
+        source = self.variable("AUDIO_SOURCE").get()
+        device = self.variable("AUDIO_DEVICE").get()
+        self.check_device_button.configure(state="disabled")
+        self.device_status.configure(text="Короткая локальная проверка захвата…")
+
+        def finished(_, error):
+            self.check_device_button.configure(state="normal")
+            self.device_status.configure(
+                text="Не получен сигнал. Проверьте устройство и источник звука."
+                if error
+                else "Устройство передаёт аудиоданные."
+            )
+
+        self.device_jobs.submit(
+            lambda: self.audio_capture.check_device(source, device), finished
+        )

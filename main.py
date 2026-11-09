@@ -161,6 +161,8 @@ class GhostAssistApp:
                 self.cancel()
                 break
             if event.kind is ViewKind.DISPLAY:
+                if event.status == "LIVE · ЗАХВАТ АКТИВЕН" and not self.hud.is_visible:
+                    self.hud.toggle_visibility()
                 self.hud.update_text(event.text, event.status)
                 if self.managed and event.status and event.status.startswith("ОШИБКА"):
                     print("GHOST_ERROR task", flush=True)
@@ -196,6 +198,10 @@ class GhostAssistApp:
             if state != getattr(self, "_last_state", None):
                 self._last_state = state
                 print("GHOST_STATE " + json.dumps(state), flush=True)
+            live_status = self.controller.live_status
+            if live_status != getattr(self, "_last_live_status", None):
+                self._last_live_status = live_status
+                print("GHOST_LIVE " + " ".join(live_status), flush=True)
             counts = tuple(
                 len(self.sessions.snapshot(mode)[1]) for mode in ("TEST", "INTERVIEW")
             )
@@ -245,6 +251,14 @@ class GhostAssistApp:
                     self.enqueue(self.hud.toggle_dock_position)
                 elif command == b"M":
                     self.enqueue(self.switch_mode)
+                elif command == b"B":
+                    self.enqueue(self.controller.start_live)
+                elif command == b"P":
+                    self.enqueue(self.controller.pause_live)
+                elif command == b"E":
+                    self.enqueue(self.controller.stop_live)
+                elif command == b"A":
+                    self.enqueue(self.controller.answer_latest)
         except OSError:
             pass
         self.enqueue(self.close)

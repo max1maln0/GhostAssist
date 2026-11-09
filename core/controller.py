@@ -45,6 +45,8 @@ class Operation:
     stop: Event = field(default_factory=Event)
     question: str | None = field(default=None, repr=False)
     discard: bool = False
+    queued_at: float = 0
+    first_chunk: bool = False
 
 
 class ApplicationController:
@@ -64,11 +66,16 @@ class ApplicationController:
         self.live_paused = False
         self.live_until = 0
         self.live_requests = 0
+        self.live_stt_attempts = 0
         self.live_transcripts = deque(maxlen=12)
         self.live_answers = deque()
         self.live_detector = QuestionDetector(settings.live_question_wait_ms / 1000)
         self.live_answer_drops = 0
         self.live_seen = deque(maxlen=32)
+        self.live_timings = {
+            name: deque(maxlen=256)
+            for name in ("question_ms", "first_token_ms", "answer_ms")
+        }
         self.source_future = None
         self.source_stop = None
         self.segments = None
@@ -321,11 +328,23 @@ class ApplicationController:
     def toggle_live(self):
         if self.live or self.live_paused:
             self.stop_live()
-        elif not self.busy and not self.closing:
+        else:
+            self.start_live()
+
+    def start_live(self):
+        if (
+            not self.live
+            and not self.live_paused
+            and not self.busy
+            and not self.closing
+        ):
             if self.live_mode is AudioMode.PUSH_TO_TALK:
                 self.live_mode = AudioMode.LIVE_MANUAL
             self.live_until = monotonic() + self.settings.live_session_seconds
             self.live_requests = 0
+            self.live_stt_attempts = 0
+            for values in self.live_timings.values():
+                values.clear()
             self._start_live()
 
     def _start_live(self):
@@ -336,7 +355,9 @@ class ApplicationController:
             return
         self.live_paused = False
         self.source_error = None
-        self.live = LiveAudio(self.settings, self.dependencies)
+        self.live = LiveAudio(
+            self.settings, self.dependencies, attempts=self.live_stt_attempts
+        )
         self.source_stop = self.live.stop
         self.source_future = self._source.submit(self.live.capture, self._vad_options())
         self.live_future = self._stt.submit(self.live.transcribe)
@@ -356,6 +377,7 @@ class ApplicationController:
     def _close_live_source(self):
         if self.live:
             self.live.close()
+            self.live_stt_attempts = self.live.attempts
             self.live = None
         if self.active and self.active.kind == "live_answer":
             self.cancel_current()
@@ -364,6 +386,8 @@ class ApplicationController:
         self.live_detector.pending = ""
 
     def stop_live(self):
+        if not self.live and not self.live_paused:
+            return
         self._close_live_source()
         self.live_paused = False
         self.live_until = 0
@@ -371,6 +395,17 @@ class ApplicationController:
         self.live_detector.recent.clear()
         self.live_answer_drops = 0
         self._display(status="LIVE · ОСТАНОВЛЕНО")
+
+    @property
+    def live_status(self):
+        state = (
+            "paused"
+            if self.live_paused
+            else "listening"
+            if self.monitoring and self.live
+            else "idle"
+        )
+        return self.live_mode.value, state
 
     def switch_live_mode(self):
         self.live_answers.clear()
@@ -399,9 +434,9 @@ class ApplicationController:
             self._display(status="LIVE · ОЧЕРЕДЬ ОТВЕТОВ ЗАПОЛНЕНА")
             return
         context = tuple(self.live_transcripts)[-5:-1]
-        self.live_answers.append((text, context))
+        self.live_answers.append((text, context, monotonic()))
 
-    def _live_answer(self, text, context):
+    def _live_answer(self, text, context, queued_at):
         if self.live_requests >= self.settings.live_request_limit:
             self._display(status="LIVE · ЛИМИТ ОТВЕТОВ")
             return False
@@ -410,6 +445,7 @@ class ApplicationController:
         self.live_requests += 1
         operation = self.active
         operation.question = text
+        operation.queued_at = queued_at
         self._display(text, "LIVE · ГЕНЕРАЦИЯ")
         self._start(
             lambda request, cancel, publish: self._answer(
@@ -442,10 +478,14 @@ class ApplicationController:
         if interim and self.settings.live_show_interim and not self.active:
             self._display(interim.text, "LIVE · РЕЧЬ ОБНАРУЖЕНА")
         for event in finals:
-            identity = (event.utterance_id, words(event.text))
-            if identity in self.live_seen:
+            identity = words(event.text)
+            if any(
+                identity == previous
+                and (number == event.utterance_id or event.timestamp - timestamp < 2)
+                for number, timestamp, previous in self.live_seen
+            ):
                 continue
-            self.live_seen.append(identity)
+            self.live_seen.append((event.utterance_id, event.timestamp, identity))
             self.live_transcripts.append(event.text)
             if detect:
                 self.live_detector.add(event.text, event.timestamp)
@@ -457,12 +497,14 @@ class ApplicationController:
         if detect:
             question = self.live_detector.take(now)
             if question:
+                self.live_timings["question_ms"].append(
+                    (now - self.live_detector.updated) * 1000
+                )
                 self._display(status="LIVE · ВОПРОС ОБНАРУЖЕН")
                 if self.settings.live_auto_answer:
                     self._queue_live_answer(question)
         if self.live_answers and not self.active and not self.orchestrator.busy:
-            text, context = self.live_answers.popleft()
-            self._live_answer(text, context)
+            self._live_answer(*self.live_answers.popleft())
 
     def cancel_current(self):
         if self.active:
@@ -504,6 +546,11 @@ class ApplicationController:
             ):
                 continue
             if event.status is TaskStatus.CHUNK:
+                if operation.queued_at and not operation.first_chunk:
+                    self.live_timings["first_token_ms"].append(
+                        (monotonic() - operation.queued_at) * 1000
+                    )
+                    operation.first_chunk = True
                 self._display(event.text, "ГЕНЕРАЦИЯ ОТВЕТА")
             elif event.status is TaskStatus.PROGRESS:
                 self._display(status=event.text)
@@ -515,6 +562,10 @@ class ApplicationController:
             elif event.status is TaskStatus.FAILED:
                 self._display(event.error.message, "ОШИБКА")
             elif event.status is TaskStatus.COMPLETED:
+                if operation.queued_at:
+                    self.live_timings["answer_ms"].append(
+                        (monotonic() - operation.queued_at) * 1000
+                    )
                 result = event.text or ""
                 question, separator, answer = result.partition("Ответ:")
                 if operation.question:

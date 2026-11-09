@@ -12,13 +12,85 @@ from ui.dashboard_theme import BORDER_COLOR, SURFACE_INNER
 
 
 def build(app, parent):
+    live = card(
+        parent,
+        "Live Conversation",
+        "Запускайте захват только с необходимым согласием участников. "
+        "Сохраните и примените параметры перед началом сессии.",
+    )
+    choice(
+        app,
+        live,
+        "AUDIO_MODE",
+        "Режим при запуске",
+        ("push_to_talk", "live_manual", "live_auto"),
+        "Alt+R записывает отдельную реплику. Live в режиме push_to_talk запускается как Manual.",
+    )
+    app.conversation_label = label(live, "Live остановлен", muted=True)
+    app.conversation_label.pack(fill="x", pady=8)
+    for title, command in (
+        ("Начать Live", b"B"),
+        ("Пауза / продолжить", b"P"),
+        ("Остановить Live", b"E"),
+        ("Ответить на реплику", b"A"),
+    ):
+        button(
+            live, title, lambda command=command: app.send_service(command), width=220
+        ).pack(anchor="w", pady=3)
+    switch(app, live, "PUSH_TO_TALK_REVIEW", "Редактировать текст после Alt+R")
+    switch(app, live, "LIVE_DETECT_QUESTIONS", "Распознавать вопросы в Auto")
+    switch(app, live, "LIVE_AUTO_ANSWER", "Автоматически отвечать в Auto")
+    switch(app, live, "LIVE_SHOW_INTERIM", "Показывать промежуточный текст")
+    entry(app, live, "LIVE_QUESTION_WAIT_MS", "Пауза перед ответом", "мс")
+    entry(app, live, "LIVE_QUEUE_SIZE", "Максимум ожидающих ответов", "")
+    entry(app, live, "LIVE_SESSION_SECONDS", "Максимальная длительность Live", "с")
+    entry(
+        app,
+        live,
+        "LIVE_REQUEST_LIMIT",
+        "Лимит запросов за сессию",
+        "",
+        "Отдельный счётчик для ответов и пакетных WAV. Для Gemini Live действует лимит времени.",
+    )
+    recognition = card(parent, "Распознавание речи")
+    choice(app, recognition, "TRANSCRIPTION_LANGUAGE", "Язык", ("auto", "ru", "en"))
+    switch(
+        app,
+        recognition,
+        "GEMINI_LIVE_ENABLED",
+        "Потоковая транскрипция Gemini",
+        "OpenAI и резервный режим используют модель WAV из раздела «Провайдеры».",
+    )
+    choice(
+        app,
+        recognition,
+        "GEMINI_LIVE_MODEL",
+        "Модель Gemini Live",
+        ("gemini-3.5-transcribe-live",),
+    )
     body = card(
         parent,
-        "Захват системного звука",
+        "Устройство захвата WASAPI",
         "Мониторинг начинается только после вашего действия. Учитывайте согласие участников разговора",
     )
+
+    def source_changed(_):
+        app.variable("AUDIO_DEVICE").set("")
+        app.device_combo.set("По умолчанию")
+        if app.integrations:
+            app._refresh_devices()
+
+    choice(
+        app,
+        body,
+        "AUDIO_SOURCE",
+        "Источник",
+        ("loopback", "microphone"),
+        "loopback — системный звук, microphone — микрофон.",
+        command=source_changed,
+    )
     app.variable("AUDIO_DEVICE")
-    device_row = row(body, "WASAPI Loopback")
+    device_row = row(body, "Устройство")
     app.device_combo = DeferredOptionMenu(
         device_row,
         values=["По умолчанию"],
@@ -35,6 +107,10 @@ def build(app, parent):
         body, "Обновить устройства", app._refresh_devices, width=220
     )
     app.refresh_devices_button.pack(anchor="w", pady=(8, 4))
+    app.check_device_button = button(
+        body, "Проверить аудиоустройство", app._check_audio_device, width=220
+    )
+    app.check_device_button.pack(anchor="w", pady=(4, 4))
     app.device_status = label(body, "Список ещё не обновлён", muted=True, size=12)
     app.device_status.pack(fill="x")
     entry(
@@ -58,7 +134,9 @@ def build(app, parent):
         "Детектор речи VAD",
         "Захват продолжает работать во время обработки сегментов; реплики обрабатываются по FIFO",
     )
-    switch(app, vad, "VAD_ENABLED", "Использовать VAD при запуске записи")
+    switch(
+        app, vad, "VAD_ENABLED", "Использовать прежний VAD при запуске через Mouse 5"
+    )
     choice(
         app,
         vad,

@@ -164,16 +164,20 @@ class DashboardGuiTests(unittest.TestCase):
         self.app.update()
         self.assertFalse(self.app.capturing_hotkey)
         self.assertIsNone(self.app.active_hotkey)
-        with patch.object(self.app, "prepare_hotkeys", return_value=None):
+        with (
+            patch.object(self.app, "prepare_hotkeys", return_value=None),
+            patch("ui.dashboard_hotkeys.messagebox.showwarning") as warning,
+        ):
             self.app._start_hotkey_capture("HOTKEY_SCREEN")
             self.app.update()
-            for key in ("Control_L", "Shift_L", "F8"):
+            for key in ("Control_L", "Shift_L", "F5"):
                 self.app.event_generate("<KeyPress>", keysym=key)
-            for key in ("F8", "Shift_L", "Control_L"):
+            for key in ("F5", "Shift_L", "Control_L"):
                 self.app.event_generate("<KeyRelease>", keysym=key)
             self.pump(self.app.save_jobs)
+            warning.assert_not_called()
         self.assertFalse(self.app.capturing_hotkey)
-        self.assertEqual(self.app.settings.hotkey_screen, "<ctrl>+<shift>+<f8>")
+        self.assertEqual(self.app.settings.hotkey_screen, "<ctrl>+<shift>+<f5>")
 
     def test_async_device_refresh_preserves_missing_selection(self):
         self.app.variable("AUDIO_DEVICE").set("Disconnected headset")

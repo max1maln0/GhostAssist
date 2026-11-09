@@ -120,7 +120,7 @@ class StealthHUD:
     def update_text(self, text=None, status=None):
         if status is not None:
             color = "#10b981" if "ГОТОВО" in status else "#f59e0b"
-            if status == "ОШИБКА":
+            if status.startswith("ОШИБКА"):
                 color = "#f43f5e"
             self.status_label.config(text=status, fg=color)
         if text is not None:

@@ -42,6 +42,14 @@ def parse_status(raw):
                 and all(type(v) is bool for v in value[1:])
             ):
                 return "state", value
+        if line.startswith("GHOST_LIVE "):
+            parts = line.split()
+            if (
+                len(parts) == 3
+                and parts[1] in ("push_to_talk", "live_manual", "live_auto")
+                and parts[2] in ("idle", "paused", "listening")
+            ):
+                return "conversation", tuple(parts[1:])
         if line.startswith("GHOST_READY "):
             value = json.loads(line[12:])
             if not isinstance(value, dict) or set(value) != {
@@ -183,7 +191,7 @@ class ServiceActions:
 
     def send_service(self, command):
         if (
-            command not in (b"C", b"H", b"D", b"M")
+            command not in (b"C", b"H", b"D", b"M", b"B", b"P", b"E", b"A")
             or self.service_state != "running"
             or not self._service_running()
         ):
@@ -300,6 +308,8 @@ class ServiceActions:
                 self.session_counts = value
             elif kind == "state":
                 self.live_state = value
+            elif kind == "conversation":
+                self.conversation_state = value
             elif kind == "error":
                 self.set_error(value)
         process = self.assistant_process
@@ -311,6 +321,7 @@ class ServiceActions:
                 self.running_settings = self.applied = None
                 self.session_counts = (0, 0)
                 self.live_state = None
+                self.conversation_state = None
                 self.stopping_until = self.start_deadline = None
                 self.service_state = "stopped" if code == 0 else "error"
                 if code:

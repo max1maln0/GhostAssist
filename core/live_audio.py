@@ -19,7 +19,7 @@ class AudioMode(str, Enum):
 
 
 class LiveAudio:
-    def __init__(self, settings, dependencies):
+    def __init__(self, settings, dependencies, *, attempts=0):
         self.settings = settings
         self.dependencies = dependencies
         self.streaming = getattr(dependencies, "streaming_stt", None)
@@ -37,16 +37,22 @@ class LiveAudio:
         self.status = None
         self.lock = Lock()
         self.lost = 0
-        self.attempts = 0
+        self.attempts = attempts
+        self.speech_started = None
+        self.first_interim_ms = deque(maxlen=256)
 
     def _pcm(self, frame):
-        if self.fallback.is_set() or self.stop.is_set():
-            return
-        try:
-            self.pcm.put_nowait(frame)
-        except Full:
-            with self.lock:
+        with self.lock:
+            if self.fallback.is_set() or self.stop.is_set():
+                return
+            try:
+                self.pcm.put_nowait(frame)
+            except Full:
                 self.lost += 1
+
+    def _speech(self):
+        with self.lock:
+            self.speech_started = monotonic()
 
     def _take_pcm(self):
         try:
@@ -69,6 +75,7 @@ class LiveAudio:
                 vad_options=options,
                 on_segment=self._segment,
                 on_pcm=self._pcm,
+                on_speech=self._speech,
                 continuous=True,
                 source=self.settings.audio_source,
             )
@@ -96,6 +103,11 @@ class LiveAudio:
                 self.finals.append(event)
                 self.interim = None
             else:
+                if self.speech_started is not None:
+                    self.first_interim_ms.append(
+                        max(0.0, event.timestamp - self.speech_started) * 1000
+                    )
+                    self.speech_started = None
                 self.interim = event
 
     def transcribe(self):
@@ -117,12 +129,17 @@ class LiveAudio:
             if item is None:
                 self.stop.wait(0.03)
                 continue
-            if self.attempts >= self.settings.live_request_limit:
+            with self.lock:
+                if self.stop.is_set():
+                    return
+                exhausted = self.attempts >= self.settings.live_request_limit
+                if not exhausted:
+                    self.attempts += 1
+            if exhausted:
                 self.set_status("LIVE · ЛИМИТ ЗАПРОСОВ")
                 self.stop.cancel()
                 return
             identity, wav, _ = item
-            self.attempts += 1
             self.set_status("LIVE · ТРАНСКРИБАЦИЯ WAV")
             try:
                 text = self.dependencies.llm.transcribe(wav, self.stop)

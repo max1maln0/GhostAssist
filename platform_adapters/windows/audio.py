@@ -31,11 +31,38 @@ def list_loopback_devices():
 
 
 class WindowsAudioCapture:
-    def list_devices(self):
-        return list_loopback_devices()
+    def list_devices(self, source="loopback"):
+        if source == "loopback":
+            return list_loopback_devices()
+        import pyaudiowpatch as audio
+
+        try:
+            with audio.PyAudio() as backend:
+                host = backend.get_host_api_info_by_type(audio.paWASAPI)
+                return [item["name"] for item in _microphones(backend, host)]
+        except (OSError, RuntimeError, ValueError, KeyError):
+            raise AudioError("Не удалось получить список микрофонов WASAPI.") from None
+
+    def check_device(self, source, device_name):
+        # Short local probe; no file, playback, upload or retained PCM.
+        self.record(
+            threading.Event(),
+            threading.Event(),
+            0.4,
+            1024 * 1024,
+            device_name,
+            source=source,
+        )
 
     def record(self, stop, cancel, seconds, max_bytes, device_name="", **options):
         return record_wav(stop, cancel, seconds, max_bytes, device_name, **options)
+
+
+def _microphones(backend, host):
+    for index in range(host["deviceCount"]):
+        device = backend.get_device_info_by_host_api_device_index(host["index"], index)
+        if device["maxInputChannels"] > 0 and not device.get("isLoopbackDevice"):
+            yield device
 
 
 def record_wav(
@@ -47,6 +74,7 @@ def record_wav(
     vad_options=None,
     on_segment=None,
     on_pcm=None,
+    on_speech=None,
     continuous=False,
     source="loopback",
 ) -> bytes:
@@ -62,17 +90,9 @@ def record_wav(
                 host = backend.get_host_api_info_by_type(audio.paWASAPI)
                 if device_name:
                     devices = [
-                        backend.get_device_info_by_host_api_device_index(
-                            host["index"], i
-                        )
-                        for i in range(host["deviceCount"])
-                    ]
-                    devices = [
                         item
-                        for item in devices
+                        for item in _microphones(backend, host)
                         if item["name"] == device_name
-                        and item["maxInputChannels"] > 0
-                        and not item.get("isLoopbackDevice")
                     ]
                     if len(devices) != 1:
                         raise AudioError(
@@ -147,7 +167,14 @@ def record_wav(
                         )
                         if on_pcm is not None:
                             on_pcm(mono)
+                        was_active = segmenter.active
                         segmenter.feed(mono)
+                        if (
+                            on_speech is not None
+                            and segmenter.active
+                            and not was_active
+                        ):
+                            on_speech()
                         while segmenter.done:
                             if on_segment is None:
                                 complete.set()

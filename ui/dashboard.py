@@ -127,6 +127,7 @@ class DashboardApp(
         self.service_state, self.external_service = "stopped", False
         self.restart_pending = self.closing = self.saving = False
         self.live_state, self.session_counts = None, (0, 0)
+        self.conversation_state = None
         self.current_page = None
         self.title("GhostAssist — Dashboard 2.0")
         scale = self._get_window_scaling()
@@ -348,6 +349,7 @@ class DashboardApp(
             self.last_error,
             self.session_counts,
             tuple(self.live_state or ()),
+            self.conversation_state,
             bool(self.dashboard_hotkey),
             self.applied and self.applied["signature"],
         )
@@ -394,6 +396,14 @@ class DashboardApp(
                 else "выключен"
             )
         self.overview_summary.configure(text=summary)
+        if "audio" in self.pages:
+            mode, activity = self.conversation_state or ("—", "idle")
+            activity_label = {
+                "idle": "остановлен",
+                "paused": "пауза",
+                "listening": "захват активен",
+            }[activity]
+            self.conversation_label.configure(text=f"{mode} · {activity_label}")
         session = f"Сессия  TEST {self.session_counts[0]} · INTERVIEW {self.session_counts[1]}"
         self.session_status.configure(text=session)
         if "profiles" in self.pages:

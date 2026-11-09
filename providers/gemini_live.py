@@ -39,7 +39,25 @@ class GeminiLiveSTT:
                                 model=self.settings.gemini_live_model,
                                 config=types.LiveConnectConfig(
                                     response_modalities=["TEXT"],
-                                    input_audio_transcription=types.AudioTranscriptionConfig(),
+                                    input_audio_transcription=types.AudioTranscriptionConfig(
+                                        language_codes=(
+                                            None
+                                            if self.settings.transcription_language
+                                            == "auto"
+                                            else [self.settings.transcription_language]
+                                        ),
+                                        mode="SMART",
+                                    ),
+                                    realtime_input_config=types.RealtimeInputConfig(
+                                        automatic_activity_detection=types.AutomaticActivityDetection(
+                                            silence_duration_ms=self.settings.vad_silence_ms,
+                                            start_of_speech_sensitivity=(
+                                                "START_SENSITIVITY_HIGH"
+                                                if self.settings.vad_sensitivity < 2
+                                                else "START_SENSITIVITY_LOW"
+                                            ),
+                                        )
+                                    ),
                                 ),
                             )
                         ),

@@ -66,6 +66,7 @@ class OpenAIProvider:
     def __init__(self, settings, model):
         self.configuration = settings.groups.openai
         self.task_timeout = settings.task_timeout
+        self.transcription_language = settings.transcription_language
         self.model = model
         self.closed = False
 
@@ -132,10 +133,16 @@ class OpenAIProvider:
             ) from None
 
         async def transcribe(api):
+            options = (
+                {}
+                if self.transcription_language == "auto"
+                else {"language": self.transcription_language}
+            )
             result = await api.audio.transcriptions.create(
                 model=self.model,
                 file=("recording.wav", request.audio, "audio/wav"),
                 response_format="json",
+                **options,
             )
             if not isinstance(result.text, str) or not result.text.strip():
                 raise _Failure(

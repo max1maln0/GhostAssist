@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +73,8 @@ class Settings(BaseSettings):
     push_to_talk_review: bool = False
     audio_mode: Literal["push_to_talk", "live_manual", "live_auto"] = "push_to_talk"
     audio_source: Literal["loopback", "microphone"] = "loopback"
+    transcription_language: Literal["auto", "ru", "en"] = "auto"
+    gemini_live_enabled: bool = True
     live_queue_size: int = Field(4, ge=1, le=16)
     live_session_seconds: int = Field(900, ge=10, le=3600)
     live_request_limit: int = Field(100, ge=1, le=1000)
@@ -104,6 +106,40 @@ class Settings(BaseSettings):
     hotkey_live_pause: str = "<ctrl>+<shift>+<f7>"
     hotkey_live_answer: str = "<ctrl>+<shift>+<f8>"
     hotkey_live_mode: str = "<ctrl>+<shift>+<f10>"
+
+    @model_validator(mode="after")
+    def preserve_existing_hotkeys(self):
+        # Existing user assignments have priority over new implicit defaults.
+        def identity(value):
+            return frozenset(
+                part.strip().lower().removesuffix("_l>").removesuffix("_r>").rstrip(">")
+                for part in value.split("+")
+            )
+
+        new_names = (
+            "hotkey_live",
+            "hotkey_live_pause",
+            "hotkey_live_answer",
+            "hotkey_live_mode",
+        )
+        used = {
+            identity(getattr(self, name))
+            for name in type(self).model_fields
+            if name.startswith("hotkey_")
+            and (name not in new_names or name in self.model_fields_set)
+        }
+        for name in new_names:
+            if name in self.model_fields_set:
+                continue
+            default = getattr(self, name)
+            alternatives = (f"<ctrl>+<alt>+<f{index}>" for index in range(1, 13))
+            if identity(default) in used:
+                default = next(
+                    value for value in alternatives if identity(value) not in used
+                )
+                object.__setattr__(self, name, default)
+            used.add(identity(default))
+        return self
 
     @field_validator("schema_version", mode="before")
     @classmethod

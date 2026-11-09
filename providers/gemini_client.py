@@ -260,6 +260,10 @@ class GeminiClient:
                     raise ValueError("empty or unsupported audio")
         except (wave.Error, EOFError, ValueError):
             raise GenerationError("Некорректная или пустая аудиозапись.") from None
+        instruction = TRANSCRIPTION_INSTRUCTION
+        language = self.settings.transcription_language
+        if language != "auto":
+            instruction += f" Ожидаемый язык речи: {language}."
         return self.generate(
             data,
             "audio/wav",
@@ -267,6 +271,6 @@ class GeminiClient:
             lambda _: None,
             cancel,
             budget=budget,
-            instruction=TRANSCRIPTION_INSTRUCTION,
+            instruction=instruction,
             transcription=True,
         )
