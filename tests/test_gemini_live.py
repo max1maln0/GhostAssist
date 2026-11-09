@@ -119,3 +119,40 @@ class GeminiLiveTests(unittest.TestCase):
             worker.join(2)
         self.assertFalse(worker.is_alive())
         self.assertTrue(closed.is_set())
+
+    def test_terminal_connect_codes_release_client_without_reconnecting(self):
+        class HandshakeError(Exception):
+            def __init__(self, code):
+                super().__init__("private detail")
+                self.code = code
+
+        for code in (400, 401, 403, 404, 429):
+            with self.subTest(code=code):
+                attempts, closed, statuses = [], [], []
+
+                def connect(*, code=code, attempts=attempts, **kwargs):
+                    attempts.append(code)
+                    raise HandshakeError(code)
+
+                @asynccontextmanager
+                async def api(connect=connect, closed=closed):
+                    try:
+                        yield SimpleNamespace(live=SimpleNamespace(connect=connect))
+                    finally:
+                        closed.append(True)
+
+                provider = GeminiLiveSTT(
+                    Settings(_env_file=None), lambda **_: SimpleNamespace(aio=api())
+                )
+                with self.assertRaisesRegex(
+                    LiveUnavailable, "^Gemini Live недоступен\\.$"
+                ):
+                    provider.run(
+                        lambda: None,
+                        lambda _: None,
+                        statuses.append,
+                        CancellationSignal(),
+                    )
+                self.assertEqual(attempts, [code])
+                self.assertEqual(closed, [True])
+                self.assertEqual(statuses, [])

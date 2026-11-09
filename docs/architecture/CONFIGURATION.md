@@ -1,66 +1,77 @@
-# Configuration schema 2
+# Конфигурация GhostAssist
 
-Формат остаётся dotenv UTF-8. `SCHEMA_VERSION=2` — текущая схема; отсутствие поля и версия 1 поддерживаются как legacy. `load_settings` используется службой и Dashboard: проверяет синтаксис и версию файла, валидирует значения и атомарно добавляет/обновляет версию без изменения остальных значений и комментариев. Файл без настроек не создаётся при чтении. Повторная миграция ничего не записывает. Неизвестная или дублирующаяся версия блокирует загрузку и запись, включая попытку скрыть её переменной окружения. Исправление неизвестной версии требует подходящей версии приложения или ручного восстановления файла; автоматического понижения нет.
+Настройки описаны в `config/settings.py`. Приоритет — аргументы Settings, переменные окружения, корневой `.env`, значения по умолчанию. Формат UTF-8, допустим BOM. Служба и Dashboard ищут файл рядом с проектом. Редактируйте файл при остановленных процессах. В Dashboard сохранение записывает только изменённые поля, а **Применить и перезапустить** обновляет снимок службы. При конфликте с переменной окружения Dashboard показывает имя поля.
 
-Сначала проверяются эффективные значения. Перед миграцией дополнительно проверяются поля файла с их существующей dotenv-интерполяцией, независимо от прямых env-переопределений; они не должны скрывать некорректные данные на диске. Миграция заменяет файл через временный файл в том же каталоге с flush/fsync. На Windows DACL исходного файла применяется к пустому staging-файлу до записи секрета, а ReplaceFileW сохраняет ACL и метаданные оригинала; флаги игнорирования ошибок ACL не используются. Такой же механизм защищает сохранение Markdown-профилей. Для нового файла действуют разрешения каталога; ограничьте их заранее. На POSIX при замене копируются mode-биты, поддержка приложения по-прежнему ограничена Windows.
+Файл без версии или версии 1 валидируется и мигрирует на 2. Неизвестная или повторённая версия блокирует загрузку. Сохранение выполняется под блокировкой `.env.lock` с атомарной заменой и сохранением Windows DACL существующего файла. Новый файл наследует разрешения каталога. Если после сбоя остался backup, закройте процессы и восстановите исходный файл локально. Staging и backup исключены из Git и содержат читаемые данные. Не удаляйте sidecar при работающих процессах. Markdown-профили не мигрируются.
 
-ReplaceFileW получает уникальное резервное имя `.ghostassist-env-<имя>-<uuid>.backup`. После успешного сохранения резервная копия удаляется. При частичном отказе переименования приложение восстанавливает оригинал из backup; если восстановление запрещено файловой системой, backup сохраняется с исходным ACL. Пока основной .env отсутствует и найден соответствующий backup, загрузка и запись блокируются. Закройте оба процесса, сохраните имеющиеся файлы и восстановите нужную резервную копию под исходным именем; не публикуйте её. После аварии staging или backup могут остаться: они исключены из Git, но не зашифрованы. Аппаратный сбой диска и отключение питания не покрываются гарантиями тестов.
+## Привязки, профиль и общие параметры
 
-Загрузка/миграция службы и Dashboard, а также read–validate–write Dashboard выполняются в одной межпроцессной транзакции. Стабильный sidecar `.env.lock` содержит один служебный байт, Windows блокирует его через msvcrt.locking; POSIX использует flock. Дополнительный RLock обеспечивает поточную и вложенную синхронизацию. Блокировка снимается ОС при завершении процесса; sidecar нельзя удалять во время работы. Ожидание загрузки ограничено 10 секундами, сохранение Dashboard прекращает ожидание через 50 мс. Обновление применяет только переданные поля к последнему файлу: независимые правки не теряются, последовательные изменения одного поля используют последнее успешное сохранение. Ручной редактор и синхронизация OneDrive не участвуют в этом протоколе — перед внешним редактированием остановите процессы.
+| Поле | Тип, значение по умолчанию и допустимые значения |
+| --- | --- |
+| `SCHEMA_VERSION` | int, 2. Legacy без поля и 1 мигрируют |
+| `AI_PROVIDER` | enum, gemini. Legacy fallback привязок |
+| `GEMINI_API_KEY`, `OPENAI_API_KEY` | SecretStr, пусто. Нужен ключ каждого выбранного провайдера |
+| `GEMINI_MODEL` | непустая строка, gemini-3.5-flash-lite. Legacy модель Gemini |
+| `GENERATION_PROVIDER`, `TRANSCRIPTION_PROVIDER` | gemini/openai, отсутствующее поле наследует AI_PROVIDER |
+| `GENERATION_MODEL`, `TRANSCRIPTION_MODEL` | непустая строка или отсутствует. Наследует Gemini legacy модель или OpenAI default соответствующей роли |
+| `ACTIVE_PROFILE` | имя Markdown в config/profiles, example_legend.md. Пути и зарезервированные имена Windows отклоняются |
+| `MEMORY_ENABLED`, `MEMORY_DEPTH` | bool true, int 6 в диапазоне 1–10 |
+| `CROP_WIDTH`, `CROP_HEIGHT` | int 1280 и 720, пределы 160–7680 и 120–4320 |
+| `REQUEST_TIMEOUT` | float 12 с, 0,1–60 |
+| `TASK_TIMEOUT` | float 30 с, 0,1–120 |
+| `CLOSE_TO_TRAY` | bool true. Крестик скрывает Dashboard в трей |
 
-Приоритет: явные аргументы Settings > переменные окружения > .env > defaults. Dashboard запрещает сохранять изменённое значение, если оно переопределено переменной окружения, и показывает её имя без значения. Комментарии, неизвестные ключи и значения сохраняются. Markdown-профили не мигрируются. Settings остаётся совместимым плоским API, а `.groups` возвращает неизменяемые типизированные представления: application, tasks, audio, screen, interface, memory, provider, openai, generation и transcription. Второй изменяемой копии настроек нет.
+## Аудио, Live и VAD
 
-AI_PROVIDER остаётся legacy gemini. Новые GENERATION_PROVIDER и TRANSCRIPTION_PROVIDER выбирают gemini/openai независимо, а соответствующие *_MODEL задают точный model_id. Отсутствующая модель наследует GEMINI_MODEL для Gemini либо отдельный OpenAI default. ProviderConfig .provider сохраняет Gemini, .openai хранит отдельный SecretStr и тайм-аут; .generation/.transcription — неизменяемые разрешённые привязки. Endpoints закреплены в адаптерах, custom URL не подключён. Примеры: [OpenAI Provider](OPENAI_PROVIDER.md).
+| Поле | Тип, значение по умолчанию и допустимые значения |
+| --- | --- |
+| `AUDIO_MODE` | enum push_to_talk, live_manual, live_auto. По умолчанию push_to_talk |
+| `AUDIO_SOURCE` | enum loopback, microphone. По умолчанию loopback |
+| `AUDIO_DEVICE` | строка, пусто для устройства источника по умолчанию, иначе точное имя |
+| `AUDIO_MAX_SECONDS`, `AUDIO_MAX_MIB` | float 60 с (1–60), int 12 МиБ (1–12) |
+| `PUSH_TO_TALK_REVIEW` | bool false. Опциональное окно редактирования для Alt+R |
+| `TRANSCRIPTION_LANGUAGE` | enum auto, ru, en. По умолчанию auto |
+| `GEMINI_LIVE_ENABLED`, `GEMINI_LIVE_MODEL` | bool true, единственный Live ID gemini-3.5-transcribe-live |
+| `LIVE_SHOW_INTERIM` | bool true. Показ промежуточного текста при наличии |
+| `LIVE_DETECT_QUESTIONS`, `LIVE_AUTO_ANSWER` | bool true. Локальное распознавание и отправка в Auto |
+| `LIVE_QUESTION_WAIT_MS` | int 550 мс, 150–3000 |
+| `LIVE_QUEUE_SIZE` | int 4, 1–16. Отдельно ограничивает WAV, финальные реплики и очередь ответов |
+| `LIVE_SESSION_SECONDS` | int 900 с, 10–3600. Включает время паузы |
+| `LIVE_REQUEST_LIMIT` | int 100, 1–1000. Считается отдельно для WAV и ответов, не отражает биллинг |
+| `VAD_ENABLED`, `AUTO_SEND_TRANSCRIPT` | bool false. Прежний сценарий Mouse 5 |
+| `VAD_MIN_SPEECH_MS`, `VAD_SILENCE_MS` | int 300 мс (30–3000) и 900 мс (100–5000) |
+| `VAD_MAX_SECONDS`, `VAD_SENSITIVITY` | int 30 с (1–60), int 2 (0–3). Live использует серверную паузу и два уровня чувствительности |
 
-Версия повышена для защиты от старого кода, который иначе игнорировал бы OpenAI-поля и мог отправить запрос в Gemini. Миграция 0/1 → 2 меняет только номер схемы и повторно ничего не записывает. Перед обновлением legacy-файла валидируются сохранённые поля независимо от прямого env override; явное исправление поля допускается той же атомарной транзакцией. Старое приложение должно отказаться читать версию 2. Для отката остановите процессы и осознанно восстановите прежнюю конфигурацию; автоматического downgrade нет.
+Live PCM ограничен 64 входными блоками. Очередь WAV дополнительно ограничена половиной `AUDIO_MAX_MIB`, а сегмент WebRTC — примерно одной пятой. Слот interim хранит последнее значение. Ограничения буферов не включают все временные копии SDK. Детектор ждёт debounce после последнего финала или продолжения речи, объединяет финалы в окне max(4 с, 4 × debounce) и подавляет точные нормализованные повторы в окне 30 с с ограниченным кэшем.
 
-Оба API-ключа исключены из repr Settings и ProviderConfig. Ошибки валидации не отображают входные значения в строковом представлении. Не выводите model_dump с явным извлечением SecretStr или содержимое .env в логи. История и пользовательские профили не включаются в конфигурационные отчёты.
+## Хоткеи
 
-## Инвентаризация полей
+Все значения — строки в синтаксисе pynput. Системные и конфликтующие назначения отклоняются. Неявные Live-комбинации при конфликте с существующими назначениями ищут свободный Ctrl+Alt+F1…F12. Сверяйте фактические сочетания в Dashboard.
 
-Значения ниже взяты из определений схемы, а не пользовательского файла.
+| Поле | Значение по умолчанию |
+| --- | --- |
+| `HOTKEY_DASHBOARD` | `<ctrl>+<shift>+<f9>` |
+| `HOTKEY_SCREEN` | `<alt>+q` |
+| `HOTKEY_SNIP` | `<alt>+s` |
+| `HOTKEY_AUDIO` | `<alt>+r` |
+| `HOTKEY_MODE` | `<alt>+m` |
+| `HOTKEY_HUD` | `<alt>+x` |
+| `HOTKEY_DOCK` | `<alt>+<down>` |
+| `HOTKEY_CANCEL` | `<ctrl>+<shift>+<f12>` |
+| `HOTKEY_PAGE_UP` | `<alt>+<page_up>` |
+| `HOTKEY_PAGE_DOWN` | `<alt>+<page_down>` |
+| `HOTKEY_LIVE` | `<ctrl>+<shift>+<f6>` |
+| `HOTKEY_LIVE_PAUSE` | `<ctrl>+<shift>+<f7>` |
+| `HOTKEY_LIVE_ANSWER` | `<ctrl>+<shift>+<f8>` |
+| `HOTKEY_LIVE_MODE` | `<ctrl>+<shift>+<f10>` |
 
-| Поле .env | Тип | Default | Группа / потребители |
-| --- | --- | --- | --- |
-| `SCHEMA_VERSION` | `typing.Literal[2]` | `2` | Application / loader |
-| `AI_PROVIDER` | `typing.Literal['gemini']` | `gemini` | AI / GeminiProvider, Dashboard |
-| `GEMINI_API_KEY` | `<class 'pydantic.types.SecretStr'>` | `(пустой секрет)` | AI / GeminiProvider, Dashboard |
-| `GEMINI_MODEL` | `<class 'str'>` | `gemini-3.5-flash-lite` | AI / GeminiProvider, Dashboard |
-| `OPENAI_API_KEY` | `SecretStr` | `(пустой секрет)` | OpenAI / factory, credential gate |
-| `GENERATION_PROVIDER` | `gemini/openai/None` | `None → AI_PROVIDER` | Generation binding |
-| `GENERATION_MODEL` | `str/None` | `None → GEMINI_MODEL или gpt-5.6-terra` | Generation binding |
-| `TRANSCRIPTION_PROVIDER` | `gemini/openai/None` | `None → AI_PROVIDER` | Transcription binding |
-| `TRANSCRIPTION_MODEL` | `str/None` | `None → GEMINI_MODEL или gpt-transcribe` | Transcription binding |
-| `ACTIVE_PROFILE` | `<class 'str'>` | `example_legend.md` | Memory / SessionManager, ContextManager, Dashboard |
-| `CROP_WIDTH` | `<class 'int'>` | `1280` | Screen / composition, MSS |
-| `CROP_HEIGHT` | `<class 'int'>` | `720` | Screen / composition, MSS |
-| `REQUEST_TIMEOUT` | `<class 'float'>` | `12` | Tasks / controller, Gemini |
-| `TASK_TIMEOUT` | `<class 'float'>` | `30` | Tasks / controller, Gemini |
-| `AUDIO_MAX_SECONDS` | `<class 'float'>` | `60` | Audio / controller, WASAPI |
-| `AUDIO_MAX_MIB` | `<class 'int'>` | `12` | Audio / controller, WASAPI |
-| `AUDIO_DEVICE` | `<class 'str'>` | `` | Audio / controller, WASAPI |
-| `VAD_ENABLED` | `<class 'bool'>` | `False` | Audio / controller, WASAPI |
-| `AUTO_SEND_TRANSCRIPT` | `<class 'bool'>` | `False` | Audio / controller, WASAPI |
-| `VAD_MIN_SPEECH_MS` | `<class 'int'>` | `300` | Audio / controller, WASAPI |
-| `VAD_SILENCE_MS` | `<class 'int'>` | `900` | Audio / controller, WASAPI |
-| `VAD_MAX_SECONDS` | `<class 'int'>` | `30` | Audio / controller, WASAPI |
-| `VAD_SENSITIVITY` | `<class 'int'>` | `2` | Audio / controller, WASAPI |
-| `MEMORY_ENABLED` | `<class 'bool'>` | `True` | Memory / SessionManager, ContextManager, Dashboard |
-| `MEMORY_DEPTH` | `<class 'int'>` | `6` | Memory / SessionManager, ContextManager, Dashboard |
-| `CLOSE_TO_TRAY` | `<class 'bool'>` | `True` | UI / Dashboard, main |
-| `HOTKEY_DASHBOARD` | `<class 'str'>` | `<ctrl>+<shift>+<f9>` | UI / Dashboard, main |
-| `HOTKEY_SCREEN` | `<class 'str'>` | `<alt>+q` | UI / Dashboard, main |
-| `HOTKEY_SNIP` | `<class 'str'>` | `<alt>+s` | UI / Dashboard, main |
-| `HOTKEY_AUDIO` | `<class 'str'>` | `<alt>+r` | UI / Dashboard, main |
-| `HOTKEY_MODE` | `<class 'str'>` | `<alt>+m` | UI / Dashboard, main |
-| `HOTKEY_HUD` | `<class 'str'>` | `<alt>+x` | UI / Dashboard, main |
-| `HOTKEY_DOCK` | `<class 'str'>` | `<alt>+<down>` | UI / Dashboard, main |
-| `HOTKEY_CANCEL` | `<class 'str'>` | `<ctrl>+<shift>+<f12>` | UI / Dashboard, main |
-| `HOTKEY_PAGE_UP` | `<class 'str'>` | `<alt>+<page_up>` | UI / Dashboard, main |
-| `HOTKEY_PAGE_DOWN` | `<class 'str'>` | `<alt>+<page_down>` | UI / Dashboard, main |
+## Модели, ограничения и повторы
 
-## Применение привязок
+| Канал | Точные ID в приложении | Политика |
+| --- | --- | --- |
+| Gemini generation и WAV | gemini-3.5-flash-lite, gemini-3.1-flash-lite, gemini-3.6-flash | Текст/JPEG/WAV по роли. Inline лимит приложения 20 000 000 байт с учётом запроса. Резервные модели только внутри Gemini |
+| Gemini Live | gemini-3.5-transcribe-live | Отдельный PCM WebSocket. До трёх соединений на запуск источника. После отказа — WAV выбранной привязки |
+| OpenAI generation | gpt-5.6-terra | Responses SSE. Лимит входа 20 000 000 байт и запроса 40 000 000 байт |
+| OpenAI WAV | gpt-transcribe | Audio Transcriptions, PCM WAV до 25 000 000 байт |
 
-Stage 4.2.2 добавляет необязательные поля схемы 2. Текущие файлы продолжают загружаться с defaults. Dashboard сохраняет эти поля той же атомарной транзакцией и применяет их при перезапуске службы. Список полей и диапазонов приведён в [руководстве Live](../LIVE_AUDIO.md).
-
-Provider Registry использует новые поля в production-точке сборки. Ключи обоих выбранных провайдеров проверяются перед запуском; при полностью OpenAI-конфигурации Gemini-ключ не нужен. Dashboard 2.0 редактирует обе привязки и ключи Gemini/OpenAI через существующую схему 2. Поля формы образуют временный черновик; явное сохранение применяет patch под межпроцессной блокировкой и проверяет конфликт изменения того же поля. Для параметров службы требуется явное применение и перезапуск. Остановите службу и Dashboard перед ручным изменением, затем запустите их заново. Ненужные optional поля удаляйте или комментируйте: пустая строка не означает None. Сохранены приоритет environment, DACL, межпроцессная транзакция и Markdown-профили. Неизвестная модель загружается, но запрос блокируется до подтверждённых метаданных.
+ID подтверждает поддержку формата приложением. Доступ и квоты проверяются в проекте. Gemini batch прекращает перебор при ошибках авторизации. При 404, 408, 429, 5xx, сетевых сбоях или неудачном ответе может перейти на следующую совместимую Gemini-модель. OpenAI использует до трёх попыток той же модели внутри общего бюджета для временных ошибок. Повтор может очистить частичный текст в HUD и выполнить дополнительный сетевой запрос. Обычный ответ имеет бюджет `TASK_TIMEOUT`, Alt+R без review получает общий предел захвата плюс два бюджета обработки. Live использует `REQUEST_TIMEOUT` при открытии соединения и отправке PCM, общий срок — `LIVE_SESSION_SECONDS`. [OpenAI](OPENAI_PROVIDER.md) · [Registry](PROVIDER_REGISTRY.md) · [Пример dotenv](../../.env.example)
