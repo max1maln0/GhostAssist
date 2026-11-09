@@ -29,6 +29,8 @@ class ProcessShutdownTests(unittest.TestCase):
                 process.wait(3)
         self.assertLess(time.monotonic() - started, 14)
         self.assertIn(b"GHOST_QA_OWNER", output)
+        if scenario == "live":
+            self.assertIn(b"GHOST_QA_LIVE_ACTIVE", output)
         self.assertEqual(
             process.returncode,
             124 if scenario == "hang" and mode != "dashboard" else 0,
@@ -46,6 +48,9 @@ class ProcessShutdownTests(unittest.TestCase):
 
     def test_service_real_ui_exit_during_generation(self):
         self.probe("generation", "service", True)
+
+    def test_service_real_ui_exit_during_live_capture_and_answer(self):
+        self.probe("live", "service", True)
 
     def test_dashboard_and_managed_hung_service_release_process_tree(self):
         self.probe("hang", "dashboard", True)

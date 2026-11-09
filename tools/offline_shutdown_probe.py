@@ -29,6 +29,7 @@ def settings_for(scenario):
         transcription_provider="gemini",
         active_profile="ghostassist_shutdown_qa.md",
         vad_enabled=scenario == "vad",
+        audio_mode="live_auto" if scenario == "live" else "push_to_talk",
         close_to_tray=False,
         task_timeout=120,
     )
@@ -51,7 +52,11 @@ class MockProvider:
     def transcribe_audio(self, request, cancel):
         from core.provider_contracts import TranscriptionResult
 
-        return TranscriptionResult("Offline review question")
+        return TranscriptionResult(
+            "Explain offline capture"
+            if self.scenario == "live"
+            else "Offline review question"
+        )
 
 
 def dependencies(settings, scenario):
@@ -69,7 +74,7 @@ def dependencies(settings, scenario):
         if scenario == "review":
             return output.getvalue()
         if on_segment:
-            on_segment(1, output.getvalue())
+            on_segment(1, output.getvalue(), 0)
         while not stop.is_set() and not cancel.is_set():
             time.sleep(0.02)
         return output.getvalue()
@@ -89,6 +94,8 @@ def activate(controller, scenario):
         controller.capture()
     elif scenario in ("record", "review", "vad"):
         controller.audio()
+    elif scenario == "live":
+        controller.start_live()
 
 
 def run(args, arm):
@@ -135,7 +142,18 @@ def run(args, arm):
             app = original(settings, dependencies(settings, args.scenario), **kwargs)
             app.hud.root.after(200, lambda: activate(app.controller, args.scenario))
             if args.auto_exit:
-                app.hud.root.after(int(args.auto_exit * 1000), app.close)
+
+                def exit_probe():
+                    if (
+                        args.scenario == "live"
+                        and app.controller.monitoring
+                        and app.controller.active
+                        and app.controller.active.kind == "live_answer"
+                    ):
+                        print("GHOST_QA_LIVE_ACTIVE", flush=True)
+                    app.close()
+
+                app.hud.root.after(int(args.auto_exit * 1000), exit_probe)
             return app
 
         main.load_settings = lambda: settings
@@ -186,7 +204,7 @@ if __name__ == "__main__":
     parser.add_argument("mode", choices=("dashboard", "service", "controller"))
     parser.add_argument(
         "--scenario",
-        choices=("idle", "generation", "record", "review", "vad", "hang"),
+        choices=("idle", "generation", "record", "review", "vad", "hang", "live"),
         default="idle",
     )
     parser.add_argument("--auto-exit", type=float, default=0)

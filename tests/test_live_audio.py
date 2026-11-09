@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 from config.settings import Settings
 from core.controller import ApplicationController
+from core.live_audio import LiveAudio
 from core.orchestrator import TaskOrchestrator
 from core.question_detector import Decision, QuestionDetector
 from core.streaming_stt import Transcript
@@ -139,3 +140,48 @@ class LiveControllerTests(unittest.TestCase):
         self.assertFalse(source.finals)
         self.assertFalse(self.app.live_answers)
         self.assertEqual(self.app.sessions.snapshot("TEST")[1], ())
+
+    def test_pause_preserves_context_and_resume_releases_old_source(self):
+        self.app.start_live()
+        self.emit(1, "Explain database locks")
+        old = self.app.live
+        self.app.pause_live()
+        self.wait_source()
+        self.assertEqual(self.app.live_status[1], "paused")
+        self.app.pause_live()
+        self.assertIsNot(self.app.live, old)
+        self.assertTrue(old.stop.is_set())
+        self.assertEqual(list(self.app.live_transcripts), ["Explain database locks"])
+
+    def test_transport_failure_falls_back_to_wav_and_enforces_limit(self):
+        self.settings.live_request_limit = 1
+        self.deps.streaming_stt.run = Mock(side_effect=OSError("private"))
+        self.deps.llm.transcribe = Mock(return_value="Explain offline fallback")
+        source = LiveAudio(self.settings, self.deps)
+        self.addCleanup(source.close)
+        worker = threading.Thread(target=source.transcribe, daemon=True)
+        worker.start()
+        self.assertTrue(source.fallback.wait(1))
+        source._segment(1, b"wav", 900)
+        source._segment(2, b"wav", 900)
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        status, _, finals = source.drain()
+        self.assertEqual(status, "LIVE · ЛИМИТ ЗАПРОСОВ")
+        self.assertEqual(len(finals), 1)
+        self.deps.llm.transcribe.assert_called_once()
+
+    def test_continuous_pcm_pressure_has_fixed_memory_and_clears(self):
+        source = LiveAudio(self.settings, self.deps)
+        frame = bytes(960)
+        for _ in range(12000):
+            source._pcm(frame)
+        self.assertEqual(source.pcm.qsize(), 64)
+        self.assertEqual(source.lost, 12000 - 64)
+        source.close()
+        self.assertTrue(source.pcm.empty())
+
+    def test_transcript_instruction_echo_is_dropped(self):
+        self.app.start_live()
+        self.emit(1, "Распознавай речь. Сохрани язык и слова говорящего.")
+        self.assertFalse(self.app.live_transcripts)
