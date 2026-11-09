@@ -11,6 +11,7 @@ from uuid import UUID
 from core.audio_queue import AudioError, SegmentQueue
 from core.context_manager import ContextManager
 from core.contracts import TaskError, TaskRequest, TaskStatus
+from core.live_audio import AudioMode, LiveAudio
 from core.orchestrator import AwaitInput, Lifecycle, TaskFailure
 from core.platform_contracts import ScreenCaptureError
 from core.provider_contracts import ProviderError
@@ -55,6 +56,14 @@ class ApplicationController:
         self.active = None
         self._views = deque(maxlen=64)
         self._source = ThreadPoolExecutor(max_workers=1)
+        self._stt = ThreadPoolExecutor(max_workers=1)
+        self.live = None
+        self.live_future = None
+        self.live_mode = AudioMode(settings.audio_mode)
+        self.live_paused = False
+        self.live_until = 0
+        self.live_requests = 0
+        self.live_transcripts = deque(maxlen=12)
         self.source_future = None
         self.source_stop = None
         self.segments = None
@@ -73,6 +82,7 @@ class ApplicationController:
             or self.orchestrator.busy
             or self.source_future is not None
             or self.segments is not None
+            or self.live_future is not None
         )
 
     @property
@@ -81,6 +91,7 @@ class ApplicationController:
             self.active is None
             and not self.orchestrator.busy
             and self.source_future is None
+            and self.live_future is None
         )
 
     def _display(self, text=None, status=None):
@@ -105,7 +116,8 @@ class ApplicationController:
             self.dropped = 0
         mode = "INTERVIEW" if kind == "audio" else self.context.mode
         generation, history = self.sessions.snapshot(mode)
-        request = TaskRequest("", "audio/wav" if kind == "audio" else "image/jpeg")
+        mime = {"audio": "audio/wav", "live_answer": "text/plain"}
+        request = TaskRequest("", mime.get(kind, "image/jpeg"))
         self.orchestrator.prepare(request)
         self.active = Operation(
             request,
@@ -205,13 +217,16 @@ class ApplicationController:
         def work(request, cancel, publish):
             audio = data
             if audio is None:
+                options = {"vad_options": None}
+                if self.settings.audio_source != "loopback":
+                    options["source"] = self.settings.audio_source
                 audio = self.dependencies.audio.record(
                     operation.stop,
                     cancel,
                     self.settings.audio_max_seconds,
                     self.settings.audio_max_mib * 1024 * 1024,
                     self.settings.audio_device,
-                    vad_options=None,
+                    **options,
                 )
             if cancel.is_set():
                 return ""
@@ -234,9 +249,14 @@ class ApplicationController:
             timeout += self.settings.task_timeout
         self._start(work, timeout)
 
-    def _answer(self, operation, cancel, publish):
+    def _answer(self, operation, cancel, publish, context=()):
+        content = operation.question
+        if context:
+            content = (
+                "Контекст разговора:\n" + "\n".join(context) + "\n\nЗапрос: " + content
+            )
         return self.dependencies.llm.generate(
-            operation.question.encode(),
+            content.encode(),
             "text/plain",
             operation.prompt,
             lambda text: publish(TaskStatus.CHUNK, text),
@@ -273,12 +293,6 @@ class ApplicationController:
         limit = self.settings.audio_max_mib * 1024 * 1024
         self.segments = SegmentQueue(limit - limit // 5)
         queue, stop = self.segments, self.source_stop
-        options = {
-            "min_speech_ms": self.settings.vad_min_speech_ms,
-            "silence_ms": self.settings.vad_silence_ms,
-            "max_seconds": self.settings.vad_max_seconds,
-            "sensitivity": self.settings.vad_sensitivity,
-        }
         self.source_future = self._source.submit(
             self.dependencies.audio.record,
             stop,
@@ -286,10 +300,118 @@ class ApplicationController:
             self.settings.audio_max_seconds,
             limit // 5,
             self.settings.audio_device,
-            vad_options=options,
+            vad_options=self._vad_options(),
             on_segment=queue.put,
         )
         self._display("", "VAD · ЗАПИСЬ")
+
+    def _vad_options(self):
+        return {
+            "min_speech_ms": self.settings.vad_min_speech_ms,
+            "silence_ms": self.settings.vad_silence_ms,
+            "max_seconds": self.settings.vad_max_seconds,
+            "sensitivity": self.settings.vad_sensitivity,
+        }
+
+    def toggle_live(self):
+        if self.live or self.live_paused:
+            self.stop_live()
+        elif not self.busy and not self.closing:
+            if self.live_mode is AudioMode.PUSH_TO_TALK:
+                self.live_mode = AudioMode.LIVE_MANUAL
+            self.live_until = monotonic() + self.settings.live_session_seconds
+            self.live_requests = 0
+            self._start_live()
+
+    def _start_live(self):
+        if self.closing or self.source_future or self.live_future:
+            return
+        if monotonic() >= self.live_until:
+            self.stop_live()
+            return
+        self.live_paused = False
+        self.source_error = None
+        self.live = LiveAudio(self.settings, self.dependencies)
+        self.source_stop = self.live.stop
+        self.source_future = self._source.submit(self.live.capture, self._vad_options())
+        self.live_future = self._stt.submit(self.live.transcribe)
+        self._display("", "LIVE · ЗАХВАТ АКТИВЕН")
+
+    def pause_live(self):
+        if self.live:
+            self._close_live_source()
+            self.live_paused = True
+            self._display(status="LIVE · ПАУЗА")
+        elif self.live_paused:
+            if self.busy:
+                self._display(status="LIVE · ОСВОБОЖДАЮ УСТРОЙСТВО")
+            else:
+                self._start_live()
+
+    def _close_live_source(self):
+        if self.live:
+            self.live.close()
+            self.live = None
+        if self.active and self.active.kind == "live_answer":
+            self.cancel_current()
+
+    def stop_live(self):
+        self._close_live_source()
+        self.live_paused = False
+        self.live_until = 0
+        self.live_transcripts.clear()
+        self._display(status="LIVE · ОСТАНОВЛЕНО")
+
+    def switch_live_mode(self):
+        self.live_mode = (
+            AudioMode.LIVE_MANUAL
+            if self.live_mode is AudioMode.LIVE_AUTO
+            else AudioMode.LIVE_AUTO
+        )
+        self._display(status=f"LIVE · {self.live_mode.name}")
+
+    def answer_latest(self):
+        if self.live and self.live_transcripts:
+            self._live_answer(self.live_transcripts[-1])
+
+    def _live_answer(self, text):
+        if self.live_requests >= self.settings.live_request_limit:
+            self._display(status="LIVE · ЛИМИТ ОТВЕТОВ")
+            return False
+        if not self._begin("live_answer", segment=True):
+            return False
+        self.live_requests += 1
+        operation = self.active
+        operation.question = text
+        context = tuple(self.live_transcripts)[-5:-1]
+        self._display(text, "LIVE · ГЕНЕРАЦИЯ")
+        self._start(
+            lambda request, cancel, publish: self._answer(
+                operation, cancel, publish, context
+            ),
+            self.settings.task_timeout,
+        )
+        return True
+
+    def _poll_live(self):
+        if self.live_future and self.live_future.done():
+            self.live_future = None
+        if not self.live:
+            return
+        status, interim, finals = self.live.drain()
+        if self.live.stop.is_set() or monotonic() >= self.live_until:
+            self.stop_live()
+            if status:
+                self._display(status=status)
+            return
+        if status and not self.active:
+            self._display(status=status)
+        if interim and self.settings.live_show_interim and not self.active:
+            self._display(interim.text, "LIVE · РЕЧЬ ОБНАРУЖЕНА")
+        for event in finals:
+            self.live_transcripts.append(event.text)
+            if not self.active:
+                self._display(event.text, "LIVE · ОЖИДАНИЕ КОМАНДЫ")
 
     def cancel_current(self):
         if self.active:
@@ -301,6 +423,8 @@ class ApplicationController:
             self._display("Задача отменена.", "ОТМЕНА")
 
     def cancel(self):
+        if self.live or self.live_paused:
+            self.stop_live()
         if self.source_stop:
             self.source_stop.set()
         if self.segments:
@@ -365,6 +489,7 @@ class ApplicationController:
                 )
         if operation and not self.orchestrator.busy:
             self.active = None
+        self._poll_live()
         if self.source_future is not None and self.source_future.done():
             try:
                 self.source_future.result()
@@ -396,6 +521,7 @@ class ApplicationController:
             self.cancel()
             self.orchestrator.close()
             self._source.shutdown(wait=False, cancel_futures=True)
+            self._stt.shutdown(wait=False, cancel_futures=True)
             self.sessions.close()
             # Optional composition-owned resource owner. Active provider leases
             # unwind on the already-cancelled worker; this hook never joins it.

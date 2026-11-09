@@ -46,6 +46,9 @@ def record_wav(
     device_name: str = "",
     vad_options=None,
     on_segment=None,
+    on_pcm=None,
+    continuous=False,
+    source="loopback",
 ) -> bytes:
     import pyaudiowpatch as audio
 
@@ -55,7 +58,32 @@ def record_wav(
     callback_error = threading.Event()
     try:
         with audio.PyAudio() as backend:
-            if device_name:
+            if source == "microphone":
+                host = backend.get_host_api_info_by_type(audio.paWASAPI)
+                if device_name:
+                    devices = [
+                        backend.get_device_info_by_host_api_device_index(
+                            host["index"], i
+                        )
+                        for i in range(host["deviceCount"])
+                    ]
+                    devices = [
+                        item
+                        for item in devices
+                        if item["name"] == device_name
+                        and item["maxInputChannels"] > 0
+                        and not item.get("isLoopbackDevice")
+                    ]
+                    if len(devices) != 1:
+                        raise AudioError(
+                            "Выбранный микрофон недоступен или неоднозначен."
+                        )
+                    device = devices[0]
+                else:
+                    device = backend.get_device_info_by_index(
+                        host["defaultInputDevice"]
+                    )
+            elif device_name:
                 devices = [
                     item
                     for item in backend.get_loopback_device_info_generator()
@@ -117,6 +145,8 @@ def record_wav(
                         mono, resample_state = audioop.ratecv(
                             mono, 2, 1, rate, 16000, resample_state
                         )
+                        if on_pcm is not None:
+                            on_pcm(mono)
                         segmenter.feed(mono)
                         while segmenter.done:
                             if on_segment is None:
@@ -167,8 +197,9 @@ def record_wav(
                         raise AudioError("Устройство воспроизведения отключилось.")
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        if on_segment is not None or (
-                            segmenter is not None and not segmenter.active
+                        if not continuous and (
+                            on_segment is not None
+                            or (segmenter is not None and not segmenter.active)
                         ):
                             deadline = time.monotonic() + seconds
                             continue

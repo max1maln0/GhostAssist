@@ -1,0 +1,150 @@
+"""Bounded communication between capture, transcription and controller."""
+
+from collections import deque
+from enum import Enum
+from queue import Empty, Full, Queue
+from threading import Event, Lock
+from time import monotonic
+
+from core.audio_queue import SegmentQueue
+from core.contracts import CancellationSignal
+from core.llm_worker import transcript_text
+from core.streaming_stt import Transcript
+
+
+class AudioMode(str, Enum):
+    PUSH_TO_TALK = "push_to_talk"
+    LIVE_MANUAL = "live_manual"
+    LIVE_AUTO = "live_auto"
+
+
+class LiveAudio:
+    def __init__(self, settings, dependencies):
+        self.settings = settings
+        self.dependencies = dependencies
+        self.streaming = getattr(dependencies, "streaming_stt", None)
+        self.stop = CancellationSignal()
+        self.fallback = Event()
+        if self.streaming is None:
+            self.fallback.set()
+        self.pcm = Queue(maxsize=64)
+        self.segments = SegmentQueue(
+            settings.audio_max_mib * 1024 * 1024 // 2,
+            settings.live_queue_size,
+        )
+        self.finals = deque(maxlen=settings.live_queue_size)
+        self.interim = None
+        self.status = None
+        self.lock = Lock()
+        self.lost = 0
+        self.attempts = 0
+
+    def _pcm(self, frame):
+        if self.fallback.is_set() or self.stop.is_set():
+            return
+        try:
+            self.pcm.put_nowait(frame)
+        except Full:
+            with self.lock:
+                self.lost += 1
+
+    def _take_pcm(self):
+        try:
+            return self.pcm.get_nowait()
+        except Empty:
+            return None
+
+    def _segment(self, number, wav, silence_ms):
+        if self.fallback.is_set():
+            self.segments.put(number, wav, silence_ms)
+
+    def capture(self, options):
+        try:
+            return self.dependencies.audio.record(
+                self.stop,
+                self.stop,
+                self.settings.live_session_seconds,
+                self.settings.audio_max_mib * 1024 * 1024 // 5,
+                self.settings.audio_device,
+                vad_options=options,
+                on_segment=self._segment,
+                on_pcm=self._pcm,
+                continuous=True,
+                source=self.settings.audio_source,
+            )
+        finally:
+            self.stop.cancel()
+
+    def set_status(self, status):
+        with self.lock:
+            self.status = status
+
+    def emit(self, event):
+        text = transcript_text(event.text)
+        if not text:
+            return
+        event = Transcript(
+            event.utterance_id, event.timestamp, text[:4000], event.final
+        )
+        with self.lock:
+            if self.stop.is_set():
+                return
+            if event.final:
+                if len(self.finals) == self.finals.maxlen:
+                    self.lost += 1
+                    return
+                self.finals.append(event)
+                self.interim = None
+            else:
+                self.interim = event
+
+    def transcribe(self):
+        if self.streaming is not None:
+            try:
+                self.streaming.run(
+                    self._take_pcm, self.emit, self.set_status, self.stop
+                )
+            except Exception:  # noqa: BLE001 - sanitize transport failures
+                pass
+            if self.stop.is_set():
+                return
+            self.fallback.set()
+            while self._take_pcm() is not None:
+                pass
+        self.set_status("LIVE · ПАКЕТНАЯ ТРАНСКРИБАЦИЯ WAV")
+        while not self.stop.is_set():
+            item = self.segments.get()
+            if item is None:
+                self.stop.wait(0.03)
+                continue
+            if self.attempts >= self.settings.live_request_limit:
+                self.set_status("LIVE · ЛИМИТ ЗАПРОСОВ")
+                self.stop.cancel()
+                return
+            identity, wav, _ = item
+            self.attempts += 1
+            self.set_status("LIVE · ТРАНСКРИБАЦИЯ WAV")
+            try:
+                text = self.dependencies.llm.transcribe(wav, self.stop)
+            except Exception:  # noqa: BLE001 - no network or speech details
+                self.set_status("ОШИБКА · ТРАНСКРИБАЦИЯ WAV")
+                continue
+            if text:
+                self.emit(Transcript(identity[1], monotonic(), text, True))
+
+    def drain(self):
+        with self.lock:
+            result = self.status, self.interim, tuple(self.finals)
+            self.status = self.interim = None
+            self.finals.clear()
+            self.lost += self.segments.take_overflow()
+            return result
+
+    def close(self):
+        self.stop.cancel()
+        self.segments.close()
+        with self.lock:
+            self.finals.clear()
+            self.interim = None
+        while self._take_pcm() is not None:
+            pass

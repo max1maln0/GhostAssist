@@ -71,6 +71,15 @@ class Settings(BaseSettings):
     vad_enabled: bool = False
     auto_send_transcript: bool = False
     push_to_talk_review: bool = False
+    audio_mode: Literal["push_to_talk", "live_manual", "live_auto"] = "push_to_talk"
+    audio_source: Literal["loopback", "microphone"] = "loopback"
+    live_queue_size: int = Field(4, ge=1, le=16)
+    live_session_seconds: int = Field(900, ge=10, le=3600)
+    live_request_limit: int = Field(100, ge=1, le=1000)
+    live_show_interim: bool = True
+    gemini_live_model: Literal["gemini-3.5-transcribe-live"] = (
+        "gemini-3.5-transcribe-live"
+    )
     vad_min_speech_ms: int = Field(300, ge=30, le=3000)
     vad_silence_ms: int = Field(900, ge=100, le=5000)
     vad_max_seconds: int = Field(30, ge=1, le=60)
@@ -88,6 +97,10 @@ class Settings(BaseSettings):
     hotkey_cancel: str = "<ctrl>+<shift>+<f12>"
     hotkey_page_up: str = "<alt>+<page_up>"
     hotkey_page_down: str = "<alt>+<page_down>"
+    hotkey_live: str = "<ctrl>+<shift>+<f6>"
+    hotkey_live_pause: str = "<ctrl>+<shift>+<f7>"
+    hotkey_live_answer: str = "<ctrl>+<shift>+<f8>"
+    hotkey_live_mode: str = "<ctrl>+<shift>+<f10>"
 
     @field_validator("schema_version", mode="before")
     @classmethod
@@ -223,6 +236,10 @@ HOTKEY_LABELS = {
     "hotkey_page_up": "Прокрутка HUD вверх",
     "hotkey_page_down": "Прокрутка HUD вниз",
     "hotkey_dock": "Сместить (Верх / Низ)",
+    "hotkey_live": "Начать / остановить Live",
+    "hotkey_live_pause": "Пауза / продолжение Live",
+    "hotkey_live_answer": "Ответить на последнюю реплику",
+    "hotkey_live_mode": "Live Auto ↔ Manual",
 }
 
 

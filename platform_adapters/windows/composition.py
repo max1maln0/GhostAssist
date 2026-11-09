@@ -18,6 +18,7 @@ from platform_adapters.windows.hotkeys import WindowsHotkeyBackend
 from platform_adapters.windows.screen import WindowsScreenCapture
 from providers.gemini import GeminiProvider
 from providers.gemini_catalog import GEMINI_MODEL_CAPABILITIES
+from providers.gemini_live import GeminiLiveSTT
 from providers.openai_catalog import OPENAI_MODEL_CAPABILITIES
 from providers.openai_provider import OpenAIProvider
 
@@ -32,6 +33,7 @@ class Dependencies:
     hotkeys: HotkeyBackend
     llm: LLMWorker
     registry: ProviderRegistry
+    streaming_stt: GeminiLiveSTT | None = None
 
     def close(self):
         self.registry.close()
@@ -73,6 +75,12 @@ def build_dependencies(settings, *, registry=None, generation=None, transcriptio
         hotkeys=WindowsHotkeyBackend(),
         llm=LLMWorker(settings, provider=provider, transcription=transcriber),
         registry=registry,
+        streaming_stt=(
+            GeminiLiveSTT(settings)
+            if transcriber.binding.provider_id == "gemini"
+            and settings.gemini_api_key.get_secret_value()
+            else None
+        ),
     )
 
 
