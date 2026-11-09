@@ -71,6 +71,7 @@ class ApplicationController:
         self.live_answers = deque()
         self.live_detector = QuestionDetector(settings.live_question_wait_ms / 1000)
         self.live_answer_drops = 0
+        self.live_input_drops = 0
         self.live_seen = deque(maxlen=32)
         self.live_timings = {
             name: deque(maxlen=256)
@@ -358,6 +359,7 @@ class ApplicationController:
         self.live = LiveAudio(
             self.settings, self.dependencies, attempts=self.live_stt_attempts
         )
+        self.live_input_drops = 0
         self.source_stop = self.live.stop
         self.source_future = self._source.submit(self.live.capture, self._vad_options())
         self.live_future = self._stt.submit(self.live.transcribe)
@@ -433,7 +435,9 @@ class ApplicationController:
             self.live_answer_drops += 1
             self._display(status="LIVE · ОЧЕРЕДЬ ОТВЕТОВ ЗАПОЛНЕНА")
             return
-        context = tuple(self.live_transcripts)[-5:-1]
+        context = (
+            tuple(self.live_transcripts)[-5:-1] if self.settings.memory_enabled else ()
+        )
         self.live_answers.append((text, context, monotonic()))
 
     def _live_answer(self, text, context, queued_at):
@@ -459,6 +463,8 @@ class ApplicationController:
         if self.live_future and self.live_future.done():
             self.live_future = None
         if not self.live:
+            if self.live_paused and monotonic() >= self.live_until:
+                self.stop_live()
             return
         status, interim, finals = self.live.drain()
         if self.live.stop.is_set() or monotonic() >= self.live_until:
@@ -468,6 +474,9 @@ class ApplicationController:
             return
         if status and not self.active:
             self._display(status=status)
+        if self.live.lost != self.live_input_drops and not self.active:
+            self.live_input_drops = self.live.lost
+            self._display(status=f"LIVE · ПРОПУЩЕНО: {self.live_input_drops}")
         now = monotonic()
         detect = (
             self.live_mode is AudioMode.LIVE_AUTO

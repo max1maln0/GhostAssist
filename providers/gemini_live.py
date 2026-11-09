@@ -20,7 +20,19 @@ class GeminiLiveSTT:
         self.client_factory = client_factory
 
     def run(self, take_pcm, emit, status, cancel):
-        asyncio.run(self._run(take_pcm, emit, status, cancel))
+        async def until_cancelled():
+            task = asyncio.create_task(self._run(take_pcm, emit, status, cancel))
+            try:
+                while not cancel.is_set():
+                    done, _ = await asyncio.wait((task,), timeout=0.05)
+                    if done:
+                        return task.result()
+            finally:
+                if not task.done():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(until_cancelled())
 
     async def _run(self, take_pcm, emit, status, cancel):
         sequence = 0

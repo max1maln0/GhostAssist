@@ -1,6 +1,8 @@
+import asyncio
 import unittest
 from contextlib import asynccontextmanager
 from queue import Queue
+from threading import Event, Thread
 from types import SimpleNamespace
 
 from google.genai import types
@@ -22,8 +24,6 @@ class GeminiLiveTests(unittest.TestCase):
                 frames.append((audio.mime_type, audio.data))
 
             async def receive(self):
-                import asyncio
-
                 while not frames:
                     await asyncio.sleep(0.001)
                 yield types.LiveServerMessage(
@@ -84,3 +84,38 @@ class GeminiLiveTests(unittest.TestCase):
                 lambda: None, lambda _: None, lambda _: None, CancellationSignal()
             )
         self.assertEqual(len(attempts), 3)
+
+    def test_cancel_interrupts_pending_connect(self):
+        entered = Event()
+        closed = Event()
+        cancel = CancellationSignal()
+
+        @asynccontextmanager
+        async def connect(**kwargs):
+            entered.set()
+            try:
+                await asyncio.Future()
+                yield
+            finally:
+                closed.set()
+
+        @asynccontextmanager
+        async def api():
+            yield SimpleNamespace(live=SimpleNamespace(connect=connect))
+
+        provider = GeminiLiveSTT(
+            Settings(_env_file=None), lambda **_: SimpleNamespace(aio=api())
+        )
+        worker = Thread(
+            target=provider.run,
+            args=(lambda: None, lambda _: None, lambda _: None, cancel),
+            daemon=True,
+        )
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+        finally:
+            cancel.cancel()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(closed.is_set())
