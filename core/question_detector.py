@@ -78,6 +78,19 @@ class QuestionDetector:
             self.updated = now
 
     def add(self, text, now):
+        ready = None
+        tokens = words(text)
+        previous = words(self.pending)
+        continuation = tokens[:1] in (("and",), ("or",), ("и",), ("или",))
+        extension = bool(previous) and tokens[: len(previous)] == previous
+        if (
+            self.pending
+            and self.classify(self.pending) is Decision.ANSWER
+            and self.classify(text) is Decision.ANSWER
+            and not continuation
+            and not extension
+        ):
+            ready = self._finish(now)
         if self.pending and now - self.started <= max(4.0, 4 * self.debounce):
             if words(text) == words(self.pending):
                 self.duplicates += 1
@@ -92,9 +105,10 @@ class QuestionDetector:
             combined = text
             self.started = now
         if self.classify(combined) is Decision.IGNORE:
-            return
+            return ready
         self.pending = combined[-4000:]
         self.updated = now
+        return ready
 
     def take(self, now):
         if not self.pending or now - self.updated < self.debounce:
@@ -103,6 +117,9 @@ class QuestionDetector:
             if now - self.started > max(4.0, 4 * self.debounce):
                 self.pending = ""
             return None
+        return self._finish(now)
+
+    def _finish(self, now):
         text, self.pending = self.pending, ""
         identity = words(text)
         if any(identity == key and now - time < 30 for key, time in self.recent):

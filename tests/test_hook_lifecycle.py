@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from pynput import keyboard
 from pynput._util.win32 import SystemHook
 
 from platform_adapters.windows.hotkeys import (
@@ -13,6 +14,48 @@ from ui.dashboard import DashboardApp
 
 
 class HookLifecycleTests(unittest.TestCase):
+    def test_latin_hotkey_has_virtual_key_fallback_under_cyrillic_layout(self):
+        listener = VerifiedGlobalHotKeys({"<alt>+r": lambda: None})
+        key = keyboard.KeyCode(vk=ord("R"), char="к")
+        self.assertEqual(listener.canonical(key), keyboard.KeyCode.from_char("r"))
+        explicit = VerifiedGlobalHotKeys({"<alt>+к": lambda: None})
+        self.assertEqual(explicit.canonical(key), keyboard.KeyCode.from_char("к"))
+
+    def test_startup_retries_keyboard_and_keeps_it_when_mouse_fails(self):
+        from main import GhostAssistApp
+
+        broken, keyboard_hook, mouse_hook = Mock(), Mock(), Mock()
+        broken.start_verified.side_effect = OSError("private")
+        mouse_hook.start_verified.side_effect = OSError("private")
+        app = SimpleNamespace(
+            hotkeys=SimpleNamespace(
+                create_keyboard=Mock(side_effect=[broken, keyboard_hook]),
+                create_mouse=Mock(return_value=mouse_hook),
+            ),
+            listeners=[],
+            managed=True,
+        )
+        with patch("main.report_diagnostic") as report:
+            GhostAssistApp._start_input(app, {}, lambda: None)
+        self.assertEqual(app.listeners, [keyboard_hook])
+        report.assert_called_once_with(True, "hotkeys", "mouse_hook")
+
+    def test_missing_editor_release_cannot_disable_input_permanently(self):
+        from threading import Event
+
+        from main import GhostAssistApp
+
+        app = SimpleNamespace(
+            hotkeys_suspended=Event(), hotkeys_suspended_until=20, enqueue=Mock()
+        )
+        app.hotkeys_suspended.set()
+        action = Mock()
+        with patch("main.monotonic", side_effect=[19, 20]):
+            GhostAssistApp._dispatch_hotkey(app, action)
+            app.enqueue.assert_not_called()
+            GhostAssistApp._dispatch_hotkey(app, action)
+        app.enqueue.assert_called_once_with(action)
+
     def test_hook_exception_is_reported_without_sticking_listener(self):
         class RaisingHook:
             def __init__(self, *_):

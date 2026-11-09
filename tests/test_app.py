@@ -10,9 +10,22 @@ from core.audio_queue import AudioError
 from core.controller import ApplicationController, ViewKind
 from core.llm_worker import LLMWorker
 from core.orchestrator import Lifecycle, TaskOrchestrator
+from core.provider_contracts import ProviderError, ProviderErrorCode
 
 
 class AppTests(unittest.TestCase):
+    def test_push_to_talk_error_reports_transcription_phase_and_code(self):
+        with patch.object(
+            self.deps.llm,
+            "transcribe",
+            side_effect=ProviderError(ProviderErrorCode.AUTH_FAILED, "denied"),
+        ):
+            self.app.push_to_talk()
+            views = self.finish()
+        self.assertIn(
+            ("transcription", "auth_failed"), [event.diagnostic for event in views]
+        )
+
     def test_push_to_talk_answers_without_review_under_same_uuid(self):
         self.app.push_to_talk()
         task_id = self.app.active.request.task_id

@@ -10,6 +10,16 @@ from ui.dashboard_service import ServiceActions, parse_status, read_service_stat
 
 
 class ServiceDashboardTests(unittest.TestCase):
+    def test_diagnostic_ipc_maps_codes_and_rejects_untrusted_text(self):
+        for code in ("auth_failed", "rate_limit", "model_unavailable", "timeout"):
+            kind, message = parse_status(
+                f"GHOST_ERROR v1 transcription {code}".encode()
+            )
+            self.assertEqual(kind, "error")
+            self.assertIn(code, message)
+        self.assertIsNone(parse_status(b"GHOST_ERROR v1 audio capture private"))
+        self.assertIsNone(parse_status(b"GHOST_ERROR v1 private auth_failed"))
+
     def test_status_parser_rejects_unknown_or_secret_text(self):
         self.assertIsNone(parse_status(b"private-key error"))
         self.assertIsNone(parse_status(b'GHOST_STATE ["TEST", 1, false, false]'))
@@ -123,6 +133,25 @@ class ServiceDashboardTests(unittest.TestCase):
 
 
 class ServiceStatusLifecycleTests(unittest.TestCase):
+    def test_early_start_is_retried_after_background_registration(self):
+        app = self.app()
+        app.assistant_process = None
+        app.service_state = "stopped"
+        app.save_jobs.busy = True
+        ServiceActions.toggle_assistant_process(app)
+        self.assertTrue(app.start_requested)
+        app.save_jobs.busy = False
+        ServiceActions._poll_process(app)
+        app.toggle_assistant_process.assert_called_once()
+
+    def test_process_exit_preserves_specific_error(self):
+        app = self.app()
+        app.assistant_process.poll.return_value = 4
+        diagnostic = parse_status(b"GHOST_ERROR v1 hotkeys keyboard_hook")
+        app.service_updates.put((app.assistant_process, diagnostic))
+        ServiceActions._poll_process(app)
+        app.set_error.assert_called_once_with(diagnostic[1])
+
     def app(self):
         import threading
 

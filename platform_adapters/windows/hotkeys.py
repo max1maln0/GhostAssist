@@ -23,7 +23,7 @@ class WindowsHotkeyBackend:
         return VerifiedGlobalHotKeys(bindings)
 
     def create_mouse(self, on_click):
-        return mouse.Listener(on_click=on_click)
+        return VerifiedMouseListener(on_click=on_click)
 
     @staticmethod
     def button_action(button):
@@ -34,9 +34,9 @@ class WindowsHotkeyBackend:
         return None
 
 
-class VerifiedGlobalHotKeys(keyboard.GlobalHotKeys):
-    def __init__(self, bindings):
-        super().__init__(bindings)
+class VerifiedHook:
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
         self.hook_ready = Event()
         self.hook_installed = False
 
@@ -65,7 +65,7 @@ class VerifiedGlobalHotKeys(keyboard.GlobalHotKeys):
         finally:
             self.hook_ready.set()
 
-    def start_verified(self, timeout=1.0):
+    def start_verified(self, timeout=2.0):
         self.start()
         if (
             not self.hook_ready.wait(timeout)
@@ -74,4 +74,27 @@ class VerifiedGlobalHotKeys(keyboard.GlobalHotKeys):
         ):
             self.stop()
             self.join(timeout=0.2)
-            raise OSError("Не удалось установить глобальный клавиатурный hook.")
+            raise OSError("Не удалось установить глобальный hook.")
+
+
+class VerifiedGlobalHotKeys(VerifiedHook, keyboard.GlobalHotKeys):
+    def __init__(self, bindings):
+        super().__init__(bindings)
+        self.bound_keys = {
+            key for binding in bindings for key in keyboard.HotKey.parse(binding)
+        }
+
+    def canonical(self, key):
+        translated = super().canonical(key)
+        # The Windows virtual key for alphabetic shortcuts is layout independent.
+        # Keep explicit bindings to translated characters working as well.
+        vk = getattr(key, "vk", None)
+        if vk is not None and 65 <= vk <= 90 and translated not in self.bound_keys:
+            physical = keyboard.KeyCode.from_char(chr(vk).lower())
+            if physical in self.bound_keys:
+                return physical
+        return translated
+
+
+class VerifiedMouseListener(VerifiedHook, mouse.Listener):
+    pass

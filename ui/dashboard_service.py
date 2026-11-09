@@ -9,6 +9,7 @@ from threading import Thread
 from tkinter import messagebox
 
 from config.settings import ROOT, load_settings, service_signature, validate_hotkeys
+from core.diagnostics import diagnostic_message
 from platform_adapters.windows.single_instance import SingleInstance
 from ui.dashboard_settings import validate_bindings
 
@@ -33,6 +34,13 @@ def parse_status(raw):
                 "error",
                 "Ошибка выполнения задачи. Проверьте настройки и доступность устройства или провайдера.",
             )
+        if line.startswith("GHOST_ERROR v1 "):
+            parts = line.split()
+            if len(parts) != 4:
+                return None
+            message = diagnostic_message(parts[2], parts[3])
+            if message:
+                return "error", message
         if line.startswith("GHOST_STATE "):
             value = json.loads(line[12:])
             if (
@@ -136,7 +144,7 @@ class ServiceActions:
             self._stop_process()
             return
         if self.save_jobs.busy:
-            self.set_error("Дождитесь завершения сохранения настроек.")
+            self.start_requested = True
             return
         if self.integrations and SingleInstance.exists("service"):
             self.external_service = True
@@ -151,14 +159,19 @@ class ServiceActions:
         self.refresh_summary()
 
         def prepare():
-            settings = load_settings(self.settings_path)
-            validate_hotkeys(settings)
-            validate_bindings(settings)
-            return settings
+            try:
+                settings = load_settings(self.settings_path)
+                validate_hotkeys(settings)
+                validate_bindings(settings)
+            except (OSError, ValueError):
+                return None, diagnostic_message("startup", "configuration")
+            return settings, None
 
-        def prepared(settings, error):
+        def prepared(result, error):
             if self.closing:
                 return
+            settings, validation_error = result or (None, None)
+            error = error or validation_error
             if error or not settings or not settings.has_api_key:
                 self.service_state = "error"
                 self.set_error(
@@ -264,6 +277,11 @@ class ServiceActions:
             self.exit_app()
             if self.closing and not self.assistant_process:
                 return
+        if (
+            getattr(self, "capturing_hotkey", False)
+            and time.monotonic() >= self.next_hotkey_keepalive
+        ):
+            self._signal_hotkey_capture(True)
         if self.instance and self.instance.activated() and not self.closing:
             self.show_dashboard()
         for _ in range(64):
@@ -284,10 +302,12 @@ class ServiceActions:
             elif command == "start" and not self._service_running():
                 self.toggle_assistant_process()
             elif command == "stop":
+                self.start_requested = False
                 self.restart_pending = False
                 self._stop_process()
             elif command == "cancel":
                 self.send_service(b"C")
+        received_error = False
         for _ in range(32):
             try:
                 source, (kind, value) = self.service_updates.get_nowait()
@@ -311,6 +331,7 @@ class ServiceActions:
             elif kind == "conversation":
                 self.conversation_state = value
             elif kind == "error":
+                received_error = True
                 self.set_error(value)
         process = self.assistant_process
         if process:
@@ -324,9 +345,18 @@ class ServiceActions:
                 self.conversation_state = None
                 self.stopping_until = self.start_deadline = None
                 self.service_state = "stopped" if code == 0 else "error"
-                if code:
+                if code and not received_error:
+                    diagnostic = {
+                        2: ("startup", "missing_credentials"),
+                        3: ("startup", "already_running"),
+                        4: ("hotkeys", "keyboard_hook"),
+                        5: ("startup", "configuration"),
+                        6: ("hotkeys", "keyboard_stopped"),
+                    }.get(code)
                     self.set_error(
-                        f"Служба завершилась с кодом {code}. Проверьте конфигурацию и устройства."
+                        diagnostic_message(*diagnostic)
+                        if diagnostic
+                        else f"Служба завершилась с кодом {code}. Проверьте конфигурацию и устройства."
                     )
                 if self.restart_pending and not self.closing:
                     self.restart_pending = False
@@ -354,6 +384,14 @@ class ServiceActions:
         self.tray.externally_running = self.external_service
         if changed and self.tray.ready.is_set():
             self.tray.icon.update_menu()
+        if (
+            getattr(self, "start_requested", False)
+            and not self.closing
+            and not self.save_jobs.busy
+        ):
+            self.start_requested = False
+            if not self._service_running():
+                self.toggle_assistant_process()
         self.refresh_summary()
         if self.closing and not self.assistant_process:
             self._finish_exit()

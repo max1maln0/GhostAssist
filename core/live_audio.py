@@ -9,6 +9,7 @@ from time import monotonic
 from core.audio_queue import SegmentQueue
 from core.contracts import CancellationSignal
 from core.llm_worker import transcript_text
+from core.provider_contracts import ProviderError
 from core.streaming_stt import Transcript
 
 
@@ -35,6 +36,7 @@ class LiveAudio:
         self.finals = deque(maxlen=settings.live_queue_size)
         self.interim = None
         self.status = None
+        self.error = None
         self.lock = Lock()
         self.lost = 0
         self.attempts = attempts
@@ -86,6 +88,15 @@ class LiveAudio:
         with self.lock:
             self.status = status
 
+    def set_error(self, stage, code):
+        with self.lock:
+            self.error = (stage, code)
+
+    def take_error(self):
+        with self.lock:
+            error, self.error = self.error, None
+            return error
+
     def emit(self, event):
         text = transcript_text(event.text)
         if not text:
@@ -120,6 +131,7 @@ class LiveAudio:
                 pass
             if self.stop.is_set():
                 return
+            self.set_error("live", "fallback")
             self.fallback.set()
             while self._take_pcm() is not None:
                 pass
@@ -143,7 +155,12 @@ class LiveAudio:
             self.set_status("LIVE · ТРАНСКРИБАЦИЯ WAV")
             try:
                 text = self.dependencies.llm.transcribe(wav, self.stop)
+            except ProviderError as exc:
+                self.set_error("transcription", exc.code.value)
+                self.set_status("ОШИБКА · ТРАНСКРИБАЦИЯ WAV")
+                continue
             except Exception:  # noqa: BLE001 - no network or speech details
+                self.set_error("transcription", "handler")
                 self.set_status("ОШИБКА · ТРАНСКРИБАЦИЯ WAV")
                 continue
             if text:

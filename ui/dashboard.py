@@ -473,7 +473,10 @@ class DashboardApp(
 
         def prepare():
             started = perf_counter()
-            listener = self._create_dashboard_hotkey(snapshot)
+            try:
+                listener = self._create_dashboard_hotkey(snapshot)
+            except OSError:
+                listener = self._create_dashboard_hotkey(snapshot)
             return listener, (perf_counter() - started) * 1000
 
         def finished(result, error):

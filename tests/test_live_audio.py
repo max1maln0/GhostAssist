@@ -13,6 +13,25 @@ from core.streaming_stt import Transcript
 
 
 class QuestionTests(unittest.TestCase):
+    def test_independent_finals_inside_debounce_are_two_questions(self):
+        detector = QuestionDetector()
+        first = "Explain TCP flow control"
+        second = "Как работает HTTP кэш"
+        self.assertIsNone(detector.add(first, 1))
+        self.assertEqual(detector.add(second, 1.2), first)
+        self.assertIsNone(detector.take(1.3))
+        self.assertEqual(detector.take(2), second)
+
+    def test_cumulative_final_and_conjunction_preserve_compound_question(self):
+        detector = QuestionDetector()
+        self.assertIsNone(detector.add("Explain HTTP caching", 1))
+        self.assertIsNone(detector.add("Explain HTTP caching rules", 1.2))
+        self.assertIsNone(detector.add("and explain conditional requests", 1.4))
+        self.assertEqual(
+            detector.take(2),
+            "Explain HTTP caching rules and explain conditional requests",
+        )
+
     def test_bilingual_requests_noise_and_service_checks(self):
         detector = QuestionDetector()
         for text in ("А чем отличается LEFT JOIN от INNER JOIN", "Explain hash joins"):
@@ -44,6 +63,28 @@ class QuestionTests(unittest.TestCase):
 
 
 class LiveControllerTests(unittest.TestCase):
+    def test_close_final_questions_queue_in_order_during_live_capture(self):
+        self.app.switch_live_mode()
+        self.app.start_live()
+        self.assertTrue(self.capture_entered.wait(1))
+        first, second = "Explain HTTP caching", "Explain TCP flow control"
+        stamp = time.monotonic() - 1
+        self.app.live.emit(Transcript(1, stamp, first, True))
+        self.app.live.emit(Transcript(2, stamp + 0.1, second, True))
+        self.app.poll()
+        self.wait_answer()
+        self.wait_answer()
+        self.assertTrue(self.app.monitoring)
+        history = self.app.sessions.snapshot("TEST")[1]
+        self.assertEqual([turn.question for turn in history], [first, second])
+
+    def test_context_mode_can_switch_while_listening(self):
+        self.app.start_live()
+        before = self.app.context.mode
+        self.app.switch_mode()
+        self.assertNotEqual(self.app.context.mode, before)
+        self.assertTrue(self.app.monitoring)
+
     def setUp(self):
         self.settings = Settings(_env_file=None, audio_mode="live_manual")
         self.capture_entered = threading.Event()

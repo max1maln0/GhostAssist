@@ -69,6 +69,8 @@ README содержит установку, первый запуск и еди�
 
 ## Findings
 
+Последующий hotfix исправил F02–F04. Условия воспроизведения в таблице относятся к исходному состоянию аудита.
+
 | ID | Severity | Component | Problem | Evidence | Recommendation | Status |
 | --- | --- | --- | --- | --- | --- | --- |
 | F01 | High | Gemini Live | Реальный доступ и события WSS не подтверждены | `providers/gemini_live.py`; тесты используют SDK-типы и подставное соединение | Пройти A03–A04, проверить реальный interim/final и закрытие | BLOCKED — MANUAL ACCEPTANCE |

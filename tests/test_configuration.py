@@ -8,10 +8,24 @@ from pydantic import ValidationError
 
 from config.env_file import update_env
 from config.migration import ConfigurationError, migrate_env
-from config.settings import Settings, load_settings
+from config.settings import Settings, load_settings, validate_hotkeys
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_live_default_uses_second_bank_when_first_is_full(self):
+        names = [
+            name
+            for name in Settings.model_fields
+            if name.startswith("hotkey_") and name != "hotkey_live"
+        ]
+        bank = [f"<ctrl>+<alt>+<f{index}>" for index in range(1, 13) if index != 4]
+        explicit = dict(zip(names[:12], [*bank, "<ctrl>+<shift>+<f6>"], strict=True))
+        explicit[names[12]] = "<ctrl>+<alt>+<shift>+<f12>"
+        settings = Settings(_env_file=None, **explicit)
+        validate_hotkeys(settings)
+        self.assertEqual(settings.hotkey_live, "<ctrl>+<alt>+<shift>+<f1>")
+        self.assertEqual({name: getattr(settings, name) for name in explicit}, explicit)
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)

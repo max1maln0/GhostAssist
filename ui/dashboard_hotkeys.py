@@ -4,6 +4,7 @@ import ctypes
 import os
 from ctypes import wintypes
 from queue import Full
+from time import monotonic
 from tkinter import messagebox
 
 from config.settings import (
@@ -44,6 +45,7 @@ class HotkeyActions:
             previous.join(timeout=0)
 
     def _signal_hotkey_capture(self, active):
+        self.next_hotkey_keepalive = monotonic() + 0.5
         if self._service_running():
             try:
                 self.assistant_process.stdin.write(b"S" if active else b"R")

@@ -132,7 +132,14 @@ class Settings(BaseSettings):
             if name in self.model_fields_set:
                 continue
             default = getattr(self, name)
-            alternatives = (f"<ctrl>+<alt>+<f{index}>" for index in range(1, 13))
+            # More candidates than the total number of actions, even if all
+            # other bindings are explicit and occupy the first bank.
+            alternatives = (
+                f"<ctrl>+<alt>{extra}+<f{index}>"
+                for extra in ("", "+<shift>")
+                for index in range(1, 13)
+                if index != 4  # Alt+F4 is reserved even with additional modifiers.
+            )
             if identity(default) in used:
                 default = next(
                     value for value in alternatives if identity(value) not in used

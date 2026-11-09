@@ -32,6 +32,7 @@ class ViewEvent:
     task_id: UUID | None = None
     text: str | None = field(default=None, repr=False)
     status: str | None = None
+    diagnostic: tuple[str, str] | None = None
 
 
 @dataclass
@@ -47,6 +48,7 @@ class Operation:
     discard: bool = False
     queued_at: float = 0
     first_chunk: bool = False
+    stage: str = "task"
 
 
 class ApplicationController:
@@ -107,13 +109,14 @@ class ApplicationController:
             and self.live_future is None
         )
 
-    def _display(self, text=None, status=None):
+    def _display(self, text=None, status=None, diagnostic=None):
         self._views.append(
             ViewEvent(
                 ViewKind.DISPLAY,
                 self.active.request.task_id if self.active else None,
                 text,
                 status,
+                diagnostic,
             )
         )
 
@@ -139,6 +142,9 @@ class ApplicationController:
             generation,
             self.context.get_system_prompt(mode),
             history if self.settings.memory_enabled else (),
+            stage={"audio": "audio", "screen": "screen", "live_answer": "generation"}[
+                kind
+            ],
         )
         return True
 
@@ -189,6 +195,7 @@ class ApplicationController:
             )
             if cancel.is_set():
                 return ""
+            operation.stage = "generation"
             return self.dependencies.llm.generate(
                 data,
                 "image/jpeg",
@@ -244,6 +251,7 @@ class ApplicationController:
             if cancel.is_set():
                 return ""
             operation.stop.set()
+            operation.stage = "transcription"
             publish(TaskStatus.PROGRESS, "ТРАНСКРИБАЦИЯ")
             text = self.dependencies.llm.transcribe(audio, cancel)
             if cancel.is_set():
@@ -263,6 +271,7 @@ class ApplicationController:
         self._start(work, timeout)
 
     def _answer(self, operation, cancel, publish, context=()):
+        operation.stage = "generation"
         content = operation.question
         if context:
             content = (
@@ -467,6 +476,9 @@ class ApplicationController:
                 self.stop_live()
             return
         status, interim, finals = self.live.drain()
+        error = self.live.take_error()
+        if error:
+            self._display(diagnostic=error)
         if self.live.stop.is_set() or monotonic() >= self.live_until:
             self.stop_live()
             if status:
@@ -495,9 +507,11 @@ class ApplicationController:
             ):
                 continue
             self.live_seen.append((event.utterance_id, event.timestamp, identity))
-            self.live_transcripts.append(event.text)
             if detect:
-                self.live_detector.add(event.text, event.timestamp)
+                ready = self.live_detector.add(event.text, event.timestamp)
+                if ready:
+                    self._submit_detected_question(ready)
+            self.live_transcripts.append(event.text)
             if not self.active:
                 self._display(
                     event.text,
@@ -509,11 +523,14 @@ class ApplicationController:
                 self.live_timings["question_ms"].append(
                     (now - self.live_detector.updated) * 1000
                 )
-                self._display(status="LIVE · ВОПРОС ОБНАРУЖЕН")
-                if self.settings.live_auto_answer:
-                    self._queue_live_answer(question)
+                self._submit_detected_question(question)
         if self.live_answers and not self.active and not self.orchestrator.busy:
             self._live_answer(*self.live_answers.popleft())
+
+    def _submit_detected_question(self, question):
+        self._display(status="LIVE · ВОПРОС ОБНАРУЖЕН")
+        if self.settings.live_auto_answer:
+            self._queue_live_answer(question)
 
     def cancel_current(self):
         if self.active:
@@ -536,7 +553,10 @@ class ApplicationController:
         self.cancel_current()
 
     def switch_mode(self):
-        if not self.busy and not self.closing:
+        if not self.closing and (
+            not self.busy
+            or (self.live and not self.active and not self.orchestrator.busy)
+        ):
             mode = self.context.toggle_mode()
             self._display(f"Режим {mode}", f"[{mode}] ГОТОВО")
 
@@ -569,7 +589,9 @@ class ApplicationController:
                 )
                 self._display(event.text, "ПРОВЕРЬТЕ ТРАНСКРИПЦИЮ")
             elif event.status is TaskStatus.FAILED:
-                self._display(event.error.message, "ОШИБКА")
+                self._display(
+                    event.error.message, "ОШИБКА", (operation.stage, event.error.code)
+                )
             elif event.status is TaskStatus.COMPLETED:
                 if operation.queued_at:
                     self.live_timings["answer_ms"].append(
@@ -621,7 +643,11 @@ class ApplicationController:
                     self.segments.close()
                     self.segments = None
         if self.source_error:
-            self._display(status=f"ОШИБКА ЗАХВАТА: {self.source_error}")
+            self._display(
+                status=f"ОШИБКА ЗАХВАТА: {self.source_error}",
+                diagnostic=("audio", "capture"),
+            )
+            self.source_error = None
         if self.dropped and self.segments is not None:
             self._display(status=f"ПРОПУЩЕНО СЕГМЕНТОВ: {self.dropped}")
         result = list(self._views)

@@ -19,11 +19,29 @@ from time import monotonic
 
 from config.settings import load_settings, service_signature, validate_hotkeys
 from core.controller import ApplicationController, ViewKind
+from core.diagnostics import diagnostic_message
 from platform_adapters.windows.composition import build_dependencies, configure_dpi
 from platform_adapters.windows.single_instance import SingleInstance
 from ui.snipping_tool import SnippingOverlay
 from ui.stealth_hud import StealthHUD
 from ui.transcript_review import TranscriptReview
+
+
+class KeyboardStartupError(RuntimeError):
+    pass
+
+
+class KeyboardStoppedError(RuntimeError):
+    pass
+
+
+def report_diagnostic(managed, stage, code):
+    if diagnostic_message(stage, code) is None:
+        stage, code = "task", "handler"
+    if managed:
+        print(f"GHOST_ERROR v1 {stage} {code}", flush=True)
+    else:
+        print(diagnostic_message(stage, code), file=sys.stderr)
 
 
 class GhostAssistApp:
@@ -41,6 +59,7 @@ class GhostAssistApp:
         self.cancel_requested = Event()
         self.close_requested = Event()
         self.hotkeys_suspended = Event()
+        self.hotkeys_suspended_until = 0.0
         self.listeners = []
         self.listener_failed = False
         self.managed = False
@@ -134,11 +153,17 @@ class GhostAssistApp:
             self.review.after(0, auto_submit)
 
     def poll(self):
-        if not self.closing and any(
-            not listener.is_alive() for listener in self.listeners
-        ):
+        if not self.closing and self.listeners and not self.listeners[0].is_alive():
             self.listener_failed = True
+            report_diagnostic(self.managed, "hotkeys", "keyboard_stopped")
             self.close()
+        elif (
+            not self.closing
+            and len(self.listeners) > 1
+            and not self.listeners[1].is_alive()
+        ):
+            self.listeners.pop()
+            report_diagnostic(self.managed, "hotkeys", "mouse_hook")
         if self.close_requested.is_set():
             self.close()
         if self.cancel_requested.is_set():
@@ -152,9 +177,14 @@ class GhostAssistApp:
         if not self.closing:
             for _ in range(32):
                 try:
-                    self.commands.get_nowait()()
+                    action = self.commands.get_nowait()
                 except Empty:
                     break
+                try:
+                    action()
+                except Exception:  # noqa: BLE001 - keep polling after a failed command
+                    report_diagnostic(self.managed, "task", "handler")
+                    self.hud.update_text("Не удалось выполнить команду.", "ОШИБКА")
         for event in self.controller.poll(self.cancel_requested):
             # An input hook can request cancellation while controller.poll runs.
             if self.cancel_requested.is_set() or self.close_requested.is_set():
@@ -164,8 +194,8 @@ class GhostAssistApp:
                 if event.status == "LIVE · ЗАХВАТ АКТИВЕН" and not self.hud.is_visible:
                     self.hud.toggle_visibility()
                 self.hud.update_text(event.text, event.status)
-                if self.managed and event.status and event.status.startswith("ОШИБКА"):
-                    print("GHOST_ERROR task", flush=True)
+                if event.diagnostic:
+                    report_diagnostic(self.managed, *event.diagnostic)
             elif event.kind is ViewKind.SELECT and not self.closing:
                 if not self._select(event.task_id):
                     break
@@ -242,6 +272,7 @@ class GhostAssistApp:
                 if command == b"C":
                     self.enqueue(self.cancel)
                 elif command == b"S":
+                    self.hotkeys_suspended_until = monotonic() + 2
                     self.hotkeys_suspended.set()
                 elif command == b"R":
                     self.hotkeys_suspended.clear()
@@ -288,24 +319,16 @@ class GhostAssistApp:
         def click(x, y, button, pressed):
             action = self.hotkeys.button_action(button)
             if pressed and action:
-                self.enqueue(self.capture if action == "screen" else self.audio)
-
-        def dispatch_hotkey(action):
-            if not self.hotkeys_suspended.is_set():
-                self.enqueue(action)
+                self._dispatch_hotkey(
+                    self.capture if action == "screen" else self.audio
+                )
 
         try:
-            self.listeners = [
-                self.hotkeys.create_keyboard(
-                    {
-                        key: lambda action=action: dispatch_hotkey(action)
-                        for key, action in bindings.items()
-                    }
-                ),
-                self.hotkeys.create_mouse(on_click=click),
-            ]
-            self.listeners[0].start_verified()
-            self.listeners[1].start()
+            callbacks = {
+                key: lambda action=action: self._dispatch_hotkey(action)
+                for key, action in bindings.items()
+            }
+            self._start_input(callbacks, click)
             if managed:
                 print(
                     "GHOST_READY "
@@ -325,10 +348,36 @@ class GhostAssistApp:
             self.hud.root.after(25, self.poll)
             self.hud.run()
             if self.listener_failed:
-                raise RuntimeError("Global input listener stopped unexpectedly")
+                raise KeyboardStoppedError
         finally:
             self.close()
             signal.signal(signal.SIGINT, previous_signal)
+
+    def _dispatch_hotkey(self, action):
+        if (
+            not self.hotkeys_suspended.is_set()
+            or monotonic() >= self.hotkeys_suspended_until
+        ):
+            self.enqueue(action)
+
+    def _start_input(self, callbacks, click):
+        for attempt in range(2):
+            try:
+                listener = self.hotkeys.create_keyboard(callbacks)
+                listener.start_verified()
+            except OSError:
+                if attempt == 1:
+                    raise KeyboardStartupError from None
+            else:
+                self.listeners.append(listener)
+                break
+        try:
+            mouse = self.hotkeys.create_mouse(on_click=click)
+            mouse.start_verified()
+        except OSError:
+            report_diagnostic(self.managed, "hotkeys", "mouse_hook")
+        else:
+            self.listeners.append(mouse)
 
 
 def main(shutdown_notify=None):
@@ -336,6 +385,7 @@ def main(shutdown_notify=None):
         instance = SingleInstance("service")
         if not instance.primary:
             instance.close()
+            report_diagnostic("--managed" in sys.argv, "startup", "already_running")
             print("Служба GhostAssist уже запущена.", file=sys.stderr)
             return 3
         try:
@@ -348,6 +398,11 @@ def main(shutdown_notify=None):
             instance.close()
     except KeyboardInterrupt:
         return 0
+    except KeyboardStartupError:
+        report_diagnostic("--managed" in sys.argv, "hotkeys", "keyboard_hook")
+        return 4
+    except KeyboardStoppedError:
+        return 6
     except Exception:  # noqa: BLE001 - isolate the application boundary
         print(
             "Не удалось запустить службу. Проверьте настройки и зависимости.",
@@ -357,9 +412,15 @@ def main(shutdown_notify=None):
 
 
 def run_service(shutdown_notify=None):
-    settings = load_settings()
-    validate_hotkeys(settings)
+    managed = "--managed" in sys.argv
+    try:
+        settings = load_settings()
+        validate_hotkeys(settings)
+    except (OSError, ValueError):
+        report_diagnostic(managed, "startup", "configuration")
+        return 5
     if not settings.has_api_key:
+        report_diagnostic(managed, "startup", "missing_credentials")
         print(
             "Укажите в .env ключи выбранных провайдеров: "
             + ", ".join(settings.missing_credentials),
@@ -373,5 +434,5 @@ def run_service(shutdown_notify=None):
         if shutdown_notify is None
         else GhostAssistApp(settings, shutdown_notify=shutdown_notify)
     )
-    app.run("--managed" in sys.argv)
+    app.run(managed)
     return 0

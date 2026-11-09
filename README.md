@@ -11,7 +11,6 @@ GhostAssist — настольный помощник для Windows. Он ра�
 ```powershell
 git clone https://github.com/max1maln0/GhostAssist.git
 Set-Location GhostAssist
-git switch feat/stage4-multi-provider-ai
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m ui.dashboard
