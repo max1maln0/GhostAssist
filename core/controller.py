@@ -183,6 +183,9 @@ class ApplicationController:
             elif not self.busy and not self.closing:
                 self._monitor()
             return
+        self.push_to_talk(review=True)
+
+    def push_to_talk(self, *, review=None):
         if (
             self.active
             and self.active.kind == "audio"
@@ -191,9 +194,11 @@ class ApplicationController:
             self.active.stop.set()
             return
         if self._begin("audio"):
-            self._transcribe()
+            if review is None:
+                review = self.settings.push_to_talk_review
+            self._transcribe(review=review)
 
-    def _transcribe(self, data=None):
+    def _transcribe(self, data=None, *, review=True):
         operation = self.active
         self._display("", "СЛУШАЮ СИСТЕМУ" if data is None else "VAD · ТРАНСКРИБАЦИЯ")
 
@@ -217,12 +222,29 @@ class ApplicationController:
                 return ""
             if not text or not text.strip():
                 raise TaskFailure(TaskError("transcription", "Речь не распознана."))
-            return AwaitInput(text)
+            if review:
+                return AwaitInput(text)
+            operation.question = text.strip()
+            return self._answer(operation, cancel, publish)
 
         timeout = self.settings.task_timeout + (
             self.settings.audio_max_seconds if data is None else 0
         )
+        if not review:
+            timeout += self.settings.task_timeout
         self._start(work, timeout)
+
+    def _answer(self, operation, cancel, publish):
+        return self.dependencies.llm.generate(
+            operation.question.encode(),
+            "text/plain",
+            operation.prompt,
+            lambda text: publish(TaskStatus.CHUNK, text),
+            cancel,
+            history=operation.history,
+            instruction="Ответь на вопрос пользователя.",
+            budget=self.settings.task_timeout,
+        )
 
     def confirm(self, task_id, question):
         if (
@@ -239,15 +261,7 @@ class ApplicationController:
         self._display(question, "ГЕНЕРАЦИЯ ОТВЕТА")
 
         def work(request, cancel, publish):
-            return self.dependencies.llm.generate(
-                operation.question.encode(),
-                "text/plain",
-                operation.prompt,
-                lambda text: publish(TaskStatus.CHUNK, text),
-                cancel,
-                history=operation.history,
-                instruction="Ответь на вопрос пользователя.",
-            )
+            return self._answer(operation, cancel, publish)
 
         self._start(work, self.settings.task_timeout)
         return True

@@ -1,9 +1,27 @@
+import re
+
 from core.provider_contracts import (
     GenerationRequest,
     ProviderError,
     ProviderErrorCode,
     TranscriptionRequest,
 )
+from core.provider_routing import TRANSCRIPTION_INSTRUCTION, TRANSCRIPTION_PROMPT
+
+
+def transcript_text(value):
+    """Reject a known instruction echo before it reaches the HUD or history."""
+    if not value:
+        return None
+    normalized = " ".join(re.findall(r"\w+", value.casefold()))
+    for instruction in (
+        TRANSCRIPTION_INSTRUCTION,
+        TRANSCRIPTION_PROMPT,
+        "Распознавай речь. Сохрани язык и слова говорящего.",
+    ):
+        if normalized == " ".join(re.findall(r"\w+", instruction.casefold())):
+            return None
+    return value.strip() or None
 
 
 class LLMWorker:
@@ -52,4 +70,4 @@ class LLMWorker:
             if exc.code is ProviderErrorCode.CANCELLED:
                 return None
             raise
-        return None if result is None else result.text
+        return None if result is None else transcript_text(result.text)

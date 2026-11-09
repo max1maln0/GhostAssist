@@ -13,6 +13,19 @@ from core.orchestrator import Lifecycle, TaskOrchestrator
 
 
 class AppTests(unittest.TestCase):
+    def test_push_to_talk_answers_without_review_under_same_uuid(self):
+        self.app.push_to_talk()
+        task_id = self.app.active.request.task_id
+        views = self.finish()
+        self.assertFalse(any(view.kind is ViewKind.REVIEW for view in views))
+        self.assertTrue(any(view.task_id == task_id and view.text for view in views))
+        self.assertEqual(len(self.app.sessions.snapshot("INTERVIEW")[1]), 1)
+
+    def test_push_to_talk_can_opt_into_review(self):
+        self.settings.push_to_talk_review = True
+        self.app.push_to_talk()
+        self.assertTrue(any(view.kind is ViewKind.REVIEW for view in self.finish()))
+
     def test_audio_failure_and_empty_transcription_recover(self):
         with patch.object(
             self.deps.audio, "record", side_effect=AudioError("Устройство отключилось.")

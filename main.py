@@ -258,7 +258,7 @@ class GhostAssistApp:
         bindings = {
             settings.hotkey_screen: self.capture,
             settings.hotkey_snip: self.snip,
-            settings.hotkey_audio: self.audio,
+            settings.hotkey_audio: self.controller.push_to_talk,
             settings.hotkey_mode: self.switch_mode,
             settings.hotkey_hud: self.hud.toggle_visibility,
             settings.hotkey_dock: self.hud.toggle_dock_position,
