@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     live_session_seconds: int = Field(900, ge=10, le=3600)
     live_request_limit: int = Field(100, ge=1, le=1000)
     live_show_interim: bool = True
+    live_question_wait_ms: int = Field(550, ge=150, le=3000)
+    live_detect_questions: bool = True
+    live_auto_answer: bool = True
     gemini_live_model: Literal["gemini-3.5-transcribe-live"] = (
         "gemini-3.5-transcribe-live"
     )

@@ -1,0 +1,141 @@
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from config.settings import Settings
+from core.controller import ApplicationController
+from core.orchestrator import TaskOrchestrator
+from core.question_detector import Decision, QuestionDetector
+from core.streaming_stt import Transcript
+
+
+class QuestionTests(unittest.TestCase):
+    def test_bilingual_requests_noise_and_service_checks(self):
+        detector = QuestionDetector()
+        for text in ("А чем отличается LEFT JOIN от INNER JOIN", "Explain hash joins"):
+            self.assertIs(detector.classify(text), Decision.ANSWER)
+        for text in ("Привет, меня слышно?", "Понятно, спасибо", "I bought apples"):
+            self.assertIs(detector.classify(text), Decision.IGNORE)
+        self.assertIs(detector.classify("Расскажи про..."), Decision.WAIT)
+
+    def test_debounce_multisegment_and_duplicate(self):
+        detector = QuestionDetector(0.5)
+        detector.add("Расскажи про...", 1)
+        self.assertIsNone(detector.take(2))
+        detector.add("индексы PostgreSQL и когда их использовать", 3)
+        detector.observe_speech(3.2)
+        self.assertIsNone(detector.take(3.6))
+        text = detector.take(3.8)
+        self.assertIn("индексы PostgreSQL", text)
+        detector.add(text.upper(), 5)
+        self.assertIsNone(detector.take(6))
+        self.assertEqual(detector.duplicates, 1)
+
+
+class LiveControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = Settings(_env_file=None, audio_mode="live_manual")
+        self.capture_entered = threading.Event()
+        self.answer_entered = threading.Event()
+        self.answer_release = threading.Event()
+        self.answer_release.set()
+
+        def capture(stop, cancel, *args, **kwargs):
+            self.capture_entered.set()
+            stop.wait(3)
+            return b""
+
+        def answer(data, mime, prompt, publish, cancel, **options):
+            self.answer_entered.set()
+            self.answer_release.wait(2)
+            publish("Ответ")
+            return "Ответ"
+
+        self.deps = SimpleNamespace(
+            orchestrator=TaskOrchestrator(),
+            audio=SimpleNamespace(record=Mock(side_effect=capture)),
+            llm=SimpleNamespace(generate=Mock(side_effect=answer)),
+            streaming_stt=SimpleNamespace(
+                run=lambda take, emit, status, stop: stop.wait(3)
+            ),
+        )
+        self.app = ApplicationController(self.settings, self.deps)
+        self.addCleanup(self.cleanup_app)
+
+    def cleanup_app(self):
+        self.answer_release.set()
+        self.app.close()
+        self.app._source.shutdown(wait=True)
+        self.app._stt.shutdown(wait=True)
+        self.app.orchestrator.close(timeout=2)
+
+    def emit(self, index, text, *, final=True):
+        self.app.live.emit(Transcript(index, time.monotonic() - 1, text, final))
+        return self.app.poll()
+
+    def wait_answer(self):
+        self.app.orchestrator.future.result(2)
+        return self.app.poll()
+
+    def wait_source(self):
+        for future in (self.app.source_future, self.app.live_future):
+            if future:
+                future.result(2)
+        self.app.poll()
+
+    def test_manual_requires_command_and_keeps_capture_during_generation(self):
+        self.app.toggle_live()
+        self.assertTrue(self.capture_entered.wait(1))
+        self.emit(1, "How does PostgreSQL work?")
+        self.deps.llm.generate.assert_not_called()
+        self.answer_release.clear()
+        self.app.answer_latest()
+        self.app.poll()
+        self.assertTrue(self.answer_entered.wait(1))
+        self.emit(2, "This is a follow up")
+        self.assertTrue(self.app.monitoring)
+        self.assertEqual(len(self.app.live_transcripts), 2)
+        self.answer_release.set()
+        self.wait_answer()
+        self.assertEqual(self.deps.llm.generate.call_count, 1)
+
+    def test_auto_100_questions_and_20_start_stop_cycles(self):
+        for _ in range(20):
+            self.app.toggle_live()
+            self.app.switch_live_mode()
+            self.app.switch_live_mode()
+            self.app.stop_live()
+            self.wait_source()
+            self.assertTrue(self.app.stopped)
+        self.app.switch_live_mode()
+        self.app.toggle_live()
+        for number in range(100):
+            self.emit(number, f"Explain query plan {number}")
+            self.wait_answer()
+        self.assertEqual(self.deps.llm.generate.call_count, 100)
+        self.assertEqual(len(self.app.live_transcripts), 12)
+        self.assertLessEqual(len(self.app.live_detector.recent), 32)
+        self.emit(100, "Explain query plan 99")
+        self.assertEqual(self.deps.llm.generate.call_count, 100)
+
+    def test_queued_questions_and_late_outputs_are_discarded_on_cancel(self):
+        self.app.switch_live_mode()
+        self.app.toggle_live()
+        self.answer_release.clear()
+        self.emit(1, "Explain query one")
+        self.assertTrue(self.answer_entered.wait(1))
+        for index in range(2, 10):
+            self.emit(index, f"Explain query number {index}")
+        self.assertEqual(len(self.app.live_answers), self.settings.live_queue_size)
+        self.assertGreater(self.app.live_answer_drops, 0)
+        source = self.app.live
+        self.app.cancel()
+        source.emit(Transcript(99, time.monotonic(), "private late text", True))
+        self.answer_release.set()
+        self.wait_answer()
+        self.wait_source()
+        self.assertFalse(source.finals)
+        self.assertFalse(self.app.live_answers)
+        self.assertEqual(self.app.sessions.snapshot("TEST")[1], ())

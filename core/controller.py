@@ -10,11 +10,12 @@ from uuid import UUID
 
 from core.audio_queue import AudioError, SegmentQueue
 from core.context_manager import ContextManager
-from core.contracts import TaskError, TaskRequest, TaskStatus
+from core.contracts import CancellationSignal, TaskError, TaskRequest, TaskStatus
 from core.live_audio import AudioMode, LiveAudio
 from core.orchestrator import AwaitInput, Lifecycle, TaskFailure
 from core.platform_contracts import ScreenCaptureError
 from core.provider_contracts import ProviderError
+from core.question_detector import QuestionDetector, words
 from core.session_manager import SessionManager
 
 
@@ -64,6 +65,10 @@ class ApplicationController:
         self.live_until = 0
         self.live_requests = 0
         self.live_transcripts = deque(maxlen=12)
+        self.live_answers = deque()
+        self.live_detector = QuestionDetector(settings.live_question_wait_ms / 1000)
+        self.live_answer_drops = 0
+        self.live_seen = deque(maxlen=32)
         self.source_future = None
         self.source_stop = None
         self.segments = None
@@ -287,7 +292,7 @@ class ApplicationController:
         return True
 
     def _monitor(self):
-        self.source_stop = Event()
+        self.source_stop = CancellationSignal()
         self.source_error = None
         self.dropped = 0
         limit = self.settings.audio_max_mib * 1024 * 1024
@@ -354,15 +359,22 @@ class ApplicationController:
             self.live = None
         if self.active and self.active.kind == "live_answer":
             self.cancel_current()
+        self.live_answers.clear()
+        self.live_seen.clear()
+        self.live_detector.pending = ""
 
     def stop_live(self):
         self._close_live_source()
         self.live_paused = False
         self.live_until = 0
         self.live_transcripts.clear()
+        self.live_detector.recent.clear()
+        self.live_answer_drops = 0
         self._display(status="LIVE · ОСТАНОВЛЕНО")
 
     def switch_live_mode(self):
+        self.live_answers.clear()
+        self.live_detector.pending = ""
         self.live_mode = (
             AudioMode.LIVE_MANUAL
             if self.live_mode is AudioMode.LIVE_AUTO
@@ -372,9 +384,24 @@ class ApplicationController:
 
     def answer_latest(self):
         if self.live and self.live_transcripts:
-            self._live_answer(self.live_transcripts[-1])
+            self._queue_live_answer(self.live_transcripts[-1])
 
-    def _live_answer(self, text):
+    def _queue_live_answer(self, text):
+        identity = words(text)
+        if (
+            self.active
+            and self.active.kind == "live_answer"
+            and words(self.active.question) == identity
+        ) or any(words(item[0]) == identity for item in self.live_answers):
+            return
+        if len(self.live_answers) >= self.settings.live_queue_size:
+            self.live_answer_drops += 1
+            self._display(status="LIVE · ОЧЕРЕДЬ ОТВЕТОВ ЗАПОЛНЕНА")
+            return
+        context = tuple(self.live_transcripts)[-5:-1]
+        self.live_answers.append((text, context))
+
+    def _live_answer(self, text, context):
         if self.live_requests >= self.settings.live_request_limit:
             self._display(status="LIVE · ЛИМИТ ОТВЕТОВ")
             return False
@@ -383,7 +410,6 @@ class ApplicationController:
         self.live_requests += 1
         operation = self.active
         operation.question = text
-        context = tuple(self.live_transcripts)[-5:-1]
         self._display(text, "LIVE · ГЕНЕРАЦИЯ")
         self._start(
             lambda request, cancel, publish: self._answer(
@@ -406,12 +432,37 @@ class ApplicationController:
             return
         if status and not self.active:
             self._display(status=status)
+        now = monotonic()
+        detect = (
+            self.live_mode is AudioMode.LIVE_AUTO
+            and self.settings.live_detect_questions
+        )
+        if interim and detect:
+            self.live_detector.observe_speech(now)
         if interim and self.settings.live_show_interim and not self.active:
             self._display(interim.text, "LIVE · РЕЧЬ ОБНАРУЖЕНА")
         for event in finals:
+            identity = (event.utterance_id, words(event.text))
+            if identity in self.live_seen:
+                continue
+            self.live_seen.append(identity)
             self.live_transcripts.append(event.text)
+            if detect:
+                self.live_detector.add(event.text, event.timestamp)
             if not self.active:
-                self._display(event.text, "LIVE · ОЖИДАНИЕ КОМАНДЫ")
+                self._display(
+                    event.text,
+                    "LIVE · ОЖИДАНИЕ ВОПРОСА" if detect else "LIVE · ОЖИДАНИЕ КОМАНДЫ",
+                )
+        if detect:
+            question = self.live_detector.take(now)
+            if question:
+                self._display(status="LIVE · ВОПРОС ОБНАРУЖЕН")
+                if self.settings.live_auto_answer:
+                    self._queue_live_answer(question)
+        if self.live_answers and not self.active and not self.orchestrator.busy:
+            text, context = self.live_answers.popleft()
+            self._live_answer(text, context)
 
     def cancel_current(self):
         if self.active:
@@ -426,7 +477,7 @@ class ApplicationController:
         if self.live or self.live_paused:
             self.stop_live()
         if self.source_stop:
-            self.source_stop.set()
+            self.source_stop.cancel()
         if self.segments:
             self.segments.close()
             self.segments = None
@@ -483,7 +534,9 @@ class ApplicationController:
                     )
                 self._display(
                     result,
-                    "VAD · СЛУШАЮ"
+                    "LIVE · ОТВЕТ ГОТОВ · СЛУШАЮ"
+                    if operation.kind == "live_answer" and self.monitoring
+                    else "VAD · СЛУШАЮ"
                     if self.monitoring
                     else f"[{self.context.mode}] ГОТОВО",
                 )
