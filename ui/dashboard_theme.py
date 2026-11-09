@@ -10,4 +10,4 @@ TEXT_MUTED = "#94a3b8"
 BORDER_COLOR = "#1e293b"
 ERROR = "#fb7185"
 FONT = ("Segoe UI", 14)
-VERSION = "Stage 4.2.1 · development"
+VERSION = "Stage 4.2.2 · development"

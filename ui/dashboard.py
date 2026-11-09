@@ -53,6 +53,7 @@ from ui.dashboard_theme import (
     ERROR,
     SURFACE_CARD,
     TEXT_MUTED,
+    VERSION,
 )
 from ui.tray import Tray
 
@@ -168,9 +169,12 @@ class DashboardApp(
             control.configure(fg_color="transparent", text_color=TEXT_MUTED)
             self.nav_buttons[key] = control
         sidebar.grid_rowconfigure(10, weight=1)
-        label(sidebar, "LOCAL • PRIVATE\nStage 4.2.1", muted=True, size=11).grid(
-            row=11, column=0, padx=18, pady=22, sticky="sw"
-        )
+        label(
+            sidebar,
+            "LOCAL • PRIVATE\n" + VERSION.split(" · ", 1)[0],
+            muted=True,
+            size=11,
+        ).grid(row=11, column=0, padx=18, pady=22, sticky="sw")
         header = ctk.CTkFrame(self, fg_color="transparent")
         header.grid(row=0, column=1, sticky="ew", padx=24, pady=(20, 12))
         header.grid_columnconfigure(0, weight=1)
