@@ -330,28 +330,45 @@ class GhostAssistApp:
             }
             self._start_input(callbacks, click)
             if managed:
-                print(
-                    "GHOST_READY "
-                    + json.dumps(
-                        {
-                            "signature": service_signature(settings),
-                            "generation": settings.resolve_binding("generation"),
-                            "transcription": settings.resolve_binding("transcription"),
-                            "vad": settings.vad_enabled,
-                        }
-                    ),
-                    flush=True,
-                )
                 Thread(
                     target=self.watch_parent, args=(sys.stdin.fileno(),), daemon=True
                 ).start()
             self.hud.root.after(25, self.poll)
+            # The HUD must not claim readiness before Tk can process queued hooks.
+            self.hud.root.after_idle(self._announce_ready)
             self.hud.run()
             if self.listener_failed:
                 raise KeyboardStoppedError
         finally:
             self.close()
             signal.signal(signal.SIGINT, previous_signal)
+
+    def _announce_ready(self):
+        if self.closing or self.close_requested.is_set():
+            return
+        if not self.listeners or not self.listeners[0].is_alive():
+            self.listener_failed = True
+            report_diagnostic(self.managed, "hotkeys", "keyboard_stopped")
+            self.close()
+            return
+        self.hud.update_text(
+            "Горячие клавиши активны. Ожидание входящей задачи...",
+            f"● [{self.controller.context.mode}] ГОТОВО",
+        )
+        if self.managed:
+            settings = self.settings
+            print(
+                "GHOST_READY "
+                + json.dumps(
+                    {
+                        "signature": service_signature(settings),
+                        "generation": settings.resolve_binding("generation"),
+                        "transcription": settings.resolve_binding("transcription"),
+                        "vad": settings.vad_enabled,
+                    }
+                ),
+                flush=True,
+            )
 
     def _dispatch_hotkey(self, action):
         if (

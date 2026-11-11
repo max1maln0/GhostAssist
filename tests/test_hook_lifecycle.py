@@ -14,6 +14,88 @@ from ui.dashboard import DashboardApp
 
 
 class HookLifecycleTests(unittest.TestCase):
+    def test_run_defers_ready_until_tk_is_running(self):
+        from config.settings import Settings
+        from main import GhostAssistApp
+
+        app = Mock()
+        app.settings = Settings(_env_file=None)
+        app.listener_failed = False
+        with patch("main.signal.signal"):
+            GhostAssistApp.run(app, managed=False)
+        app._start_input.assert_called_once()
+        app._announce_ready.assert_not_called()
+        app.hud.root.after_idle.assert_called_once_with(app._announce_ready)
+        app.hud.run.assert_called_once()
+
+    def test_ready_waits_for_live_keyboard_hook(self):
+        from threading import Event
+
+        from main import GhostAssistApp
+
+        hook = Mock()
+        hook.is_alive.return_value = True
+        app = SimpleNamespace(
+            closing=False,
+            close_requested=Event(),
+            listeners=[hook],
+            hud=Mock(),
+            controller=SimpleNamespace(context=SimpleNamespace(mode="TEST")),
+            managed=False,
+        )
+        GhostAssistApp._announce_ready(app)
+        app.hud.update_text.assert_called_once()
+        self.assertIn("ГОТОВО", app.hud.update_text.call_args.args[1])
+
+    def test_ready_is_not_reported_when_hook_stopped(self):
+        from threading import Event
+
+        from main import GhostAssistApp
+
+        hook = Mock()
+        hook.is_alive.return_value = False
+        app = SimpleNamespace(
+            closing=False,
+            close_requested=Event(),
+            listeners=[hook],
+            hud=Mock(),
+            managed=True,
+            listener_failed=False,
+            close=Mock(),
+        )
+        with patch("main.report_diagnostic") as report:
+            GhostAssistApp._announce_ready(app)
+        app.hud.update_text.assert_not_called()
+        app.close.assert_called_once()
+        report.assert_called_once_with(True, "hotkeys", "keyboard_stopped")
+        self.assertTrue(app.listener_failed)
+
+    def test_audio_default_avoids_amd_overlay_and_old_binding_still_loads(self):
+        from config.settings import Settings, validate_hotkeys
+
+        defaults = Settings(_env_file=None)
+        self.assertEqual(defaults.hotkey_audio, "<ctrl>+<shift>+<f11>")
+        validate_hotkeys(defaults)
+        old = Settings(_env_file=None, hotkey_audio="<alt>+r")
+        self.assertEqual(old.hotkey_audio, "<alt>+r")
+        validate_hotkeys(old)
+
+    def test_new_audio_shortcut_dispatches_and_releases(self):
+        from config.settings import Settings
+
+        action = Mock()
+        listener = VerifiedGlobalHotKeys(
+            {Settings(_env_file=None).hotkey_audio: action}
+        )
+        keys = (keyboard.Key.ctrl_l, keyboard.Key.shift, keyboard.Key.f11)
+        for key in keys:
+            listener._on_press(key, False)
+        for key in reversed(keys):
+            listener._on_release(key, False)
+        for key in keys:
+            listener._on_press(key, False)
+        self.assertEqual(action.call_count, 2)
+
     def test_latin_hotkey_has_virtual_key_fallback_under_cyrillic_layout(self):
         listener = VerifiedGlobalHotKeys({"<alt>+r": lambda: None})
         key = keyboard.KeyCode(vk=ord("R"), char="к")

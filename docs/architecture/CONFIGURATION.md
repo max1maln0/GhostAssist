@@ -29,7 +29,7 @@
 | `AUDIO_SOURCE` | enum loopback, microphone. По умолчанию loopback |
 | `AUDIO_DEVICE` | строка, пусто для устройства источника по умолчанию, иначе точное имя |
 | `AUDIO_MAX_SECONDS`, `AUDIO_MAX_MIB` | float 60 с (1–60), int 12 МиБ (1–12) |
-| `PUSH_TO_TALK_REVIEW` | bool false. Опциональное окно редактирования для Alt+R |
+| `PUSH_TO_TALK_REVIEW` | bool false. Опциональное окно редактирования для Ctrl+Shift+F11 |
 | `TRANSCRIPTION_LANGUAGE` | enum auto, ru, en. По умолчанию auto |
 | `GEMINI_LIVE_ENABLED`, `GEMINI_LIVE_MODEL` | bool true, единственный Live ID gemini-3.5-transcribe-live |
 | `LIVE_SHOW_INTERIM` | bool true. Показ промежуточного текста при наличии |
@@ -53,7 +53,7 @@ Live PCM ограничен 64 входными блоками. Очередь W
 | `HOTKEY_DASHBOARD` | `<ctrl>+<shift>+<f9>` |
 | `HOTKEY_SCREEN` | `<alt>+q` |
 | `HOTKEY_SNIP` | `<alt>+s` |
-| `HOTKEY_AUDIO` | `<alt>+r` |
+| `HOTKEY_AUDIO` | `<ctrl>+<shift>+<f11>` |
 | `HOTKEY_MODE` | `<alt>+m` |
 | `HOTKEY_HUD` | `<alt>+x` |
 | `HOTKEY_DOCK` | `<alt>+<down>` |
@@ -74,4 +74,4 @@ Live PCM ограничен 64 входными блоками. Очередь W
 | OpenAI generation | gpt-5.6-terra | Responses SSE. Лимит входа 20 000 000 байт и запроса 40 000 000 байт |
 | OpenAI WAV | gpt-transcribe | Audio Transcriptions, PCM WAV до 25 000 000 байт |
 
-ID подтверждает поддержку формата приложением. Доступ и квоты проверяются в проекте. Gemini batch прекращает перебор при ошибках авторизации. При 404, 408, 429, 5xx, сетевых сбоях или неудачном ответе может перейти на следующую совместимую Gemini-модель. OpenAI использует до трёх попыток той же модели внутри общего бюджета для временных ошибок. Повтор может очистить частичный текст в HUD и выполнить дополнительный сетевой запрос. Обычный ответ имеет бюджет `TASK_TIMEOUT`, Alt+R без review получает общий предел захвата плюс два бюджета обработки. Live использует `REQUEST_TIMEOUT` при открытии соединения и отправке PCM, общий срок — `LIVE_SESSION_SECONDS`. [OpenAI](OPENAI_PROVIDER.md) · [Registry](PROVIDER_REGISTRY.md) · [Пример dotenv](../../.env.example)
+ID подтверждает поддержку формата приложением. Доступ и квоты проверяются в проекте. Gemini batch прекращает перебор при ошибках авторизации. При 404, 408, 429, 5xx, сетевых сбоях или неудачном ответе может перейти на следующую совместимую Gemini-модель. OpenAI использует до трёх попыток той же модели внутри общего бюджета для временных ошибок. Повтор может очистить частичный текст в HUD и выполнить дополнительный сетевой запрос. Обычный ответ имеет бюджет `TASK_TIMEOUT`, Ctrl+Shift+F11 без review получает общий предел захвата плюс два бюджета обработки. Live использует `REQUEST_TIMEOUT` при открытии соединения и отправке PCM, общий срок — `LIVE_SESSION_SECONDS`. [OpenAI](OPENAI_PROVIDER.md) · [Registry](PROVIDER_REGISTRY.md) · [Пример dotenv](../../.env.example)

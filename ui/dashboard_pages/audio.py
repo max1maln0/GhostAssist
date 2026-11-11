@@ -24,7 +24,7 @@ def build(app, parent):
         "AUDIO_MODE",
         "Режим при запуске",
         ("push_to_talk", "live_manual", "live_auto"),
-        "Alt+R записывает отдельную реплику. Live в режиме push_to_talk запускается как Manual.",
+        "Клавиша записи задаётся на странице горячих клавиш. Live в режиме push_to_talk запускается как Manual.",
     )
     app.conversation_label = label(live, "Live остановлен", muted=True)
     app.conversation_label.pack(fill="x", pady=8)
@@ -37,7 +37,7 @@ def build(app, parent):
         button(
             live, title, lambda command=command: app.send_service(command), width=220
         ).pack(anchor="w", pady=3)
-    switch(app, live, "PUSH_TO_TALK_REVIEW", "Редактировать текст после Alt+R")
+    switch(app, live, "PUSH_TO_TALK_REVIEW", "Редактировать текст после записи")
     switch(app, live, "LIVE_DETECT_QUESTIONS", "Распознавать вопросы в Auto")
     switch(app, live, "LIVE_AUTO_ANSWER", "Автоматически отвечать в Auto")
     switch(app, live, "LIVE_SHOW_INTERIM", "Показывать промежуточный текст")

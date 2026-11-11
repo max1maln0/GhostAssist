@@ -364,8 +364,8 @@ class DashboardApp(
         state = "external" if self.external_service else self.service_state
         text = {
             "stopped": "Служба остановлена",
-            "starting": "Запуск службы…",
-            "running": "Служба работает",
+            "starting": "Запуск службы и регистрация горячих клавиш…",
+            "running": "Служба готова · горячие клавиши активны",
             "stopping": "Остановка службы…",
             "error": "Ошибка службы",
             "external": "Служба запущена отдельно",

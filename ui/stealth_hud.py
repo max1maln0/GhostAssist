@@ -58,9 +58,9 @@ class StealthHUD:
 
         self.status_label = tk.Label(
             self.header,
-            text="● [TEST] READY",
+            text="● ЗАПУСК",
             font=("Consolas", 9, "bold"),
-            fg="#10b981",
+            fg="#f59e0b",
             bg="#080e1a",
         )
         self.status_label.pack(side=tk.LEFT)
@@ -85,7 +85,7 @@ class StealthHUD:
             wrap=tk.WORD,
         )
         self.text_widget.pack(fill=tk.BOTH, expand=True)
-        self.text_widget.insert("1.0", "Ожидание входящей задачи...")
+        self.text_widget.insert("1.0", "Регистрация горячих клавиш...")
         self.text_widget.config(state=tk.DISABLED)
 
     def _apply_win32_styles(self):

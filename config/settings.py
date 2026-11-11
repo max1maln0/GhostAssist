@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     hotkey_dashboard: str = "<ctrl>+<shift>+<f9>"
     hotkey_screen: str = "<alt>+q"
     hotkey_snip: str = "<alt>+s"
-    hotkey_audio: str = "<alt>+r"
+    hotkey_audio: str = "<ctrl>+<shift>+<f11>"
     hotkey_mode: str = "<alt>+m"
     hotkey_hud: str = "<alt>+x"
     hotkey_dock: str = "<alt>+<down>"
