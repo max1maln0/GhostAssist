@@ -12,7 +12,9 @@ class ScreenCapture(Protocol):
 
 
 class AudioCapture(Protocol):
-    def list_devices(self) -> list[str]: ...
+    def list_devices(self, source: str = "loopback") -> list[str]: ...
+
+    def check_device(self, source: str, device_name: str) -> None: ...
 
     def record(
         self,

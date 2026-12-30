@@ -31,11 +31,12 @@ def gemini_worker(settings):
 
 
 class FakeAudio:
-    def __init__(self, data, stop, *, fail=False, disconnect=False):
+    def __init__(self, data, stop, *, fail=False, disconnect=False, flags=0):
         self.data = data
         self.stop = stop
         self.fail = fail
         self.disconnect = disconnect
+        self.flags = flags
         self.closed = False
         self.terminated = False
 
@@ -51,7 +52,7 @@ class FakeAudio:
     def open(self, **kwargs):
         if self.fail:
             raise OSError("backend")
-        self.callback_result = kwargs["stream_callback"](self.data, 1, None, 0)
+        self.callback_result = kwargs["stream_callback"](self.data, 1, None, self.flags)
         if not self.disconnect:
             self.stop.set()
         return self
@@ -80,7 +81,11 @@ class AudioTests(unittest.TestCase):
         stop = threading.Event()
         backend = FakeAudio(pcm, stop, **kwargs)
         module = SimpleNamespace(
-            PyAudio=lambda: backend, paInt16=8, paComplete=1, paContinue=0
+            PyAudio=lambda: backend,
+            paInt16=8,
+            paComplete=1,
+            paContinue=0,
+            paInputOverflow=2,
         )
         self.backend = backend
         with patch.dict(sys.modules, pyaudiowpatch=module):
@@ -106,6 +111,39 @@ class AudioTests(unittest.TestCase):
         with self.assertRaisesRegex(AudioError, "пуста"):
             self.capture()
         self.assertTrue(self.backend.closed and self.backend.terminated)
+
+    def test_silent_wav_is_not_submitted_for_transcription(self):
+        with self.assertRaisesRegex(AudioError, "пуста"):
+            self.capture(bytes(80))
+        self.assertTrue(self.backend.closed and self.backend.terminated)
+
+    def test_incomplete_pcm_and_input_overflow_discard_invalid_wav(self):
+        for pcm, flags in ((b"abc", 0), (b"abcd", 2)):
+            with (
+                self.subTest(flags=flags),
+                self.assertRaisesRegex(AudioError, "аудиопотока"),
+            ):
+                self.capture(pcm, flags=flags)
+            self.assertTrue(self.backend.closed and self.backend.terminated)
+
+    def test_single_utterance_vad_times_out_even_during_silence(self):
+        stop = threading.Event()
+        backend = FakeAudio(b"", stop)
+        backend.open = lambda **kwargs: backend
+        module = SimpleNamespace(PyAudio=lambda: backend, paInt16=8)
+        options = {
+            "sensitivity": 2,
+            "min_speech_ms": 30,
+            "silence_ms": 60,
+            "max_seconds": 1,
+        }
+        with (
+            patch.dict(sys.modules, pyaudiowpatch=module),
+            patch("platform_adapters.audio_capture.time.monotonic", side_effect=[0, 2]),
+            self.assertRaisesRegex(AudioError, "пуста"),
+        ):
+            record_wav(stop, threading.Event(), 1, 32000, vad_options=options)
+        self.assertTrue(backend.closed and backend.terminated)
 
     def test_open_failure(self):
         with self.assertRaisesRegex(AudioError, "WASAPI"):
