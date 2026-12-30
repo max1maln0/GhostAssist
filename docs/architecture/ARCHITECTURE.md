@@ -5,7 +5,10 @@
 | Компонент | Ответственность |
 | --- | --- |
 | `main.py`, `ui.dashboard` | Самостоятельная или управляемая служба, GUI, входные команды, IPC |
-| `platform_adapters/windows` | Композиция зависимостей, WASAPI, экран, hooks, DPI, Single Instance, ProcessGuard |
+| `platform_adapters/composition.py`, `desktop.py`, `runtime.py` | Сборка зависимостей и выбор платформы. SDK импортируются при использовании соответствующей фабрики или старте Live |
+| `platform_adapters/windows` | WASAPI, hooks, блокировка экземпляра, Windows Job Object |
+| `platform_adapters/macos` | CoreAudio через sounddevice, Quartz, flock, ограничение времени завершения |
+| `platform_adapters/audio_capture.py`, `screen.py` | Общий PCM, VAD и WAV, захват через MSS с проверкой размеров |
 | `ApplicationController` | Режимы, допуск операций, контекст, Live-сессия и преобразование событий для HUD |
 | `TaskOrchestrator` | Один исполнитель AI-задач, UUID, фазы, дедлайны, bounded events и отмена |
 | `LiveAudio`, `VoiceSegmenter`, `QuestionDetector` | Захват и транскрипция, границы речи, решение WAIT/ANSWER/IGNORE |
@@ -13,7 +16,7 @@
 | `SessionManager`, `ContextManager` | Раздельная RAM-история TEST/INTERVIEW и Markdown-профиль |
 | `config`, `ui.dashboard_settings` | Типизированный снимок, схема, атомарная запись и черновик |
 
-Core не импортирует Tk, Win32 или SDK провайдеров. Windows composition передаёт адаптеры и фабрики. Генерация и WAV проходят через Registry. Gemini Live выбирается в composition по привязке транскрипции и владеет WebSocket отдельно. [Registry](PROVIDER_REGISTRY.md) · [OpenAI](OPENAI_PROVIDER.md) · [Конфигурация](CONFIGURATION.md)
+Core не импортирует Tk, Win32 или SDK провайдеров. Общая точка сборки передаёт адаптеры и фабрики. Генерация и WAV проходят через Registry. Gemini Live выбирается в composition по привязке транскрипции и владеет WebSocket отдельно. [Registry](PROVIDER_REGISTRY.md) · [OpenAI](OPENAI_PROVIDER.md) · [Конфигурация](CONFIGURATION.md)
 
 ## Запуск, команды и задачи
 
@@ -49,6 +52,8 @@ flowchart LR
 ## Отмена и завершение
 
 Отмена сигнализирует токенам, очищает очереди и отбрасывает поздние результаты. Нативные операции завершаются кооперативно. Служба ждёт контроллер до 3 с перед закрытием Tk, Dashboard ждёт собственную службу до 4 с. ProcessGuard через Windows Job Object ограничивает выход дерева собственных процессов примерно 6 с после вооружения. Принудительный выход может завершиться с кодом 124 и прервать cleanup. [Аудит shutdown](../audits/STAGE_4_2_1_HOTFIX.md)
+
+На Mac родитель закрывает stdin при штатном выходе. После EOF служба запускает собственный шестисекундный таймер SIGALRM до обработки команды в Tk. Таймер относится только к текущему процессу. При принудительном завершении финализаторы могут не выполниться.
 
 ## Статус
 

@@ -4,7 +4,7 @@
 
 ## Сборка и поток вызовов
 
-`platform_adapters/windows/composition.py:build_dependencies` создаёт реестр,
+`platform_adapters/composition.py:build_dependencies` создаёт реестр,
 регистрирует доверенные фабрики Gemini и OpenAI и собирает две отдельные привязки
 `ProviderBinding(provider_id, model_id)`. Legacy-настройки `AI_PROVIDER` и
 `GEMINI_MODEL` используются при отсутствии новых GENERATION_PROVIDER/MODEL и TRANSCRIPTION_PROVIDER/MODEL. Сама сборка, перечисление
@@ -27,7 +27,7 @@ ApplicationController не выбирает модели или SDK. TaskOrchest
 
 ```python
 from core.provider_registry import ProviderBinding
-from platform_adapters.windows.composition import build_dependencies
+from platform_adapters.composition import build_dependencies
 
 dependencies = build_dependencies(
     settings,
