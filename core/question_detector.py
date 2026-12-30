@@ -12,7 +12,8 @@ class Decision(str, Enum):
 
 
 def words(text):
-    return tuple(re.findall(r"[^\W_]+", text.casefold().replace("ё", "е")))
+    # C, C++ and C# are distinct interview topics even during rapid final events.
+    return tuple(re.findall(r"[^\W_]+(?:\+\+|#)?", text.casefold().replace("ё", "е")))
 
 
 class QuestionDetector:
@@ -25,9 +26,13 @@ class QuestionDetector:
         "назови назовите опиши опишите приведи приведите tell explain describe compare "
         "show list give summarize define".split()
     )
+    SHORT_REQUESTS = frozenset(
+        "объясни объясните опиши опишите explain describe define".split()
+    )
+    FOLLOW_UP = frozenset("почему зачем пример подробнее why example".split())
     FILLERS = frozenset("а ну и пожалуйста скажи please so well actually".split())
     TRAILING = frozenset(
-        "и или но про о об для от с в на то потому and or but about the a to of for with".split()
+        "и или но про о об для от с в на к то потому and or but about the a to of for with".split()
     )
     SERVICE = tuple(
         words(phrase)
@@ -61,12 +66,22 @@ class QuestionDetector:
         if not significant:
             return Decision.IGNORE
         first = significant[0]
-        directed = first in self.REQUEST or first in self.QUESTION
+        directed = (
+            first in self.REQUEST
+            or first in self.QUESTION
+            or significant[:2] in (("в", "чем"), ("в", "каких"), ("с", "какими"))
+        )
+        if (
+            len(significant) == 1
+            and first in self.FOLLOW_UP
+            and text.rstrip().endswith("?")
+        ):
+            return Decision.ANSWER
         punctuation = text.rstrip().endswith("?") and len(significant) >= 3
         if not directed and not punctuation:
             return Decision.IGNORE
         if (
-            len(significant) < 3
+            len(significant) < (2 if first in self.SHORT_REQUESTS else 3)
             or tokens[-1] in self.TRAILING
             or text.rstrip().endswith(("...", "…", ",", "—"))
         ):
@@ -81,6 +96,14 @@ class QuestionDetector:
         ready = None
         tokens = words(text)
         previous = words(self.pending)
+        if tokens in (
+            ("спасибо",),
+            ("понятно",),
+            ("хорошо",),
+            ("thanks",),
+            ("thank", "you"),
+        ):
+            return None
         continuation = tokens[:1] in (("and",), ("or",), ("и",), ("или",))
         extension = bool(previous) and tokens[: len(previous)] == previous
         if (

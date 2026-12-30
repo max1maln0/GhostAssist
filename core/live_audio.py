@@ -9,7 +9,7 @@ from time import monotonic
 from core.audio_queue import SegmentQueue
 from core.contracts import CancellationSignal
 from core.llm_worker import transcript_text
-from core.provider_contracts import ProviderError
+from core.provider_contracts import ProviderError, ProviderErrorCode
 from core.streaming_stt import Transcript
 
 
@@ -17,6 +17,23 @@ class AudioMode(str, Enum):
     PUSH_TO_TALK = "push_to_talk"
     LIVE_MANUAL = "live_manual"
     LIVE_AUTO = "live_auto"
+
+
+# The provider already exhausted its own bounded retries. More queued speech
+# cannot fix credentials, model selection or quota exhaustion.
+TERMINAL_ERRORS = frozenset(
+    code.value
+    for code in (
+        ProviderErrorCode.AUTH_FAILED,
+        ProviderErrorCode.RATE_LIMIT,
+        ProviderErrorCode.MODEL_UNAVAILABLE,
+        ProviderErrorCode.UNKNOWN_MODEL,
+        ProviderErrorCode.UNKNOWN_PROVIDER,
+        ProviderErrorCode.INVALID_PROVIDER,
+        ProviderErrorCode.UNKNOWN_CAPABILITY,
+        ProviderErrorCode.CLOSED,
+    )
+)
 
 
 class LiveAudio:
@@ -42,6 +59,10 @@ class LiveAudio:
         self.attempts = attempts
         self.speech_started = None
         self.first_interim_ms = deque(maxlen=256)
+        self._generation = 0
+        self._speech_generation = None
+        self._stream_turn = None
+        self._discard_turn = None
 
     def _pcm(self, frame):
         with self.lock:
@@ -55,6 +76,7 @@ class LiveAudio:
     def _speech(self):
         with self.lock:
             self.speech_started = monotonic()
+            self._speech_generation = self._generation
 
     def _take_pcm(self):
         try:
@@ -63,8 +85,10 @@ class LiveAudio:
             return None
 
     def _segment(self, number, wav, silence_ms):
-        if self.fallback.is_set():
-            self.segments.put(number, wav, silence_ms)
+        with self.lock:
+            generation, self._speech_generation = self._speech_generation, None
+            if self.fallback.is_set() and generation in (None, self._generation):
+                self.segments.put(number, wav, silence_ms)
 
     def capture(self, options):
         try:
@@ -97,7 +121,7 @@ class LiveAudio:
             error, self.error = self.error, None
             return error
 
-    def emit(self, event):
+    def emit(self, event, *, generation=None):
         text = transcript_text(event.text)
         if not text:
             return
@@ -107,6 +131,15 @@ class LiveAudio:
         with self.lock:
             if self.stop.is_set():
                 return
+            if generation is not None:
+                if generation != self._generation:
+                    return
+            elif event.utterance_id == self._discard_turn:
+                if event.final:
+                    self._discard_turn = None
+                return
+            else:
+                self._stream_turn = None if event.final else event.utterance_id
             if event.final:
                 if len(self.finals) == self.finals.maxlen:
                     self.lost += 1
@@ -137,13 +170,17 @@ class LiveAudio:
                 pass
         self.set_status("LIVE · ПАКЕТНАЯ ТРАНСКРИБАЦИЯ WAV")
         while not self.stop.is_set():
-            item = self.segments.get()
+            with self.lock:
+                item = self.segments.get()
+                generation = self._generation
             if item is None:
                 self.stop.wait(0.03)
                 continue
             with self.lock:
                 if self.stop.is_set():
                     return
+                if generation != self._generation:
+                    continue
                 exhausted = self.attempts >= self.settings.live_request_limit
                 if not exhausted:
                     self.attempts += 1
@@ -156,6 +193,11 @@ class LiveAudio:
             try:
                 text = self.dependencies.llm.transcribe(wav, self.stop)
             except ProviderError as exc:
+                if exc.code.value in TERMINAL_ERRORS:
+                    with self.lock:
+                        self.error = ("transcription", exc.code.value)
+                        self.stop.cancel()
+                    return
                 self.set_error("transcription", exc.code.value)
                 self.set_status("ОШИБКА · ТРАНСКРИБАЦИЯ WAV")
                 continue
@@ -164,7 +206,10 @@ class LiveAudio:
                 self.set_status("ОШИБКА · ТРАНСКРИБАЦИЯ WAV")
                 continue
             if text:
-                self.emit(Transcript(identity[1], monotonic(), text, True))
+                self.emit(
+                    Transcript(identity[1], monotonic(), text, True),
+                    generation=generation,
+                )
 
     def drain(self):
         with self.lock:
@@ -174,11 +219,20 @@ class LiveAudio:
             self.lost += self.segments.take_overflow()
             return result
 
+    def discard_transcripts(self):
+        """Invalidate buffered audio, in-flight WAV and known partial turns."""
+        with self.lock:
+            self._generation += 1
+            if self._stream_turn is not None:
+                self._discard_turn, self._stream_turn = self._stream_turn, None
+            self.finals.clear()
+            self.interim = None
+            while self.segments.get() is not None:
+                pass
+            while self._take_pcm() is not None:
+                pass
+
     def close(self):
         self.stop.cancel()
         self.segments.close()
-        with self.lock:
-            self.finals.clear()
-            self.interim = None
-        while self._take_pcm() is not None:
-            pass
+        self.discard_transcripts()

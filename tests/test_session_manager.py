@@ -1,11 +1,39 @@
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from core.context_manager import ContextManager
 from core.session_manager import Interaction, SessionManager
 
 
 class SessionTests(unittest.TestCase):
+    def test_interaction_repr_does_not_log_private_messages(self):
+        self.assertNotIn(
+            "private", repr(Interaction("private question", "private answer"))
+        )
+
+    def test_missing_profile_does_not_invent_experience(self):
+        with TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.md"
+            with patch("core.context_manager.profile_path", return_value=missing):
+                context = ContextManager(SimpleNamespace(active_profile=missing.name))
+        self.assertFalse(context.legend_text)
+        self.assertIn("не указан", context.get_system_prompt("INTERVIEW"))
+
+    def test_profile_only_applies_to_interview_and_example_is_identified(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "example_legend.md"
+            path.write_text("test-only profile", encoding="utf-8")
+            with patch("core.context_manager.profile_path", return_value=path):
+                context = ContextManager(SimpleNamespace(active_profile=path.name))
+        self.assertIn("Учебный пример", context.get_system_prompt("INTERVIEW"))
+        self.assertIn("test-only profile", context.get_system_prompt("INTERVIEW"))
+        self.assertNotIn("test-only profile", context.get_system_prompt("TEST"))
+
     def test_limits_and_modes(self):
         manager = SessionManager(depth=2, max_chars=12)
         generation, history = manager.snapshot("TEST")

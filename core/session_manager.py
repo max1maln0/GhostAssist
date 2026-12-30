@@ -1,14 +1,14 @@
 """Bounded, in-memory dialogue sessions."""
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from threading import Lock
 
 
 @dataclass(frozen=True)
 class Interaction:
-    question: str
-    answer: str
+    question: str = field(repr=False)
+    answer: str = field(repr=False)
 
 
 class SessionManager:

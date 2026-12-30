@@ -14,6 +14,90 @@ from core.provider_contracts import ProviderError, ProviderErrorCode
 
 
 class AppTests(unittest.TestCase):
+    def test_completion_between_drain_and_busy_check_is_not_lost(self):
+        release = threading.Event()
+        orchestrator = self.app.orchestrator
+        drain = orchestrator.drain
+
+        def finish_after_drain():
+            events = drain()
+            release.set()
+            orchestrator.future.result(2)
+            return events
+
+        def generate(*args, **kwargs):
+            release.wait(2)
+            return "Вопрос: Готово?\nОтвет: Да"
+
+        with patch.object(self.deps.llm, "generate", side_effect=generate):
+            self.app.capture()
+            with patch.object(orchestrator, "drain", side_effect=finish_after_drain):
+                self.app.poll()
+        self.assertTrue(self.app.busy)
+        self.app.capture()
+        views = self.app.poll()
+        self.assertTrue(any(v.text and "Ответ: Да" in v.text for v in views))
+        self.assertEqual(self.app.sessions.snapshot("TEST")[1][0].answer, "Да")
+        self.app.capture()
+        self.finish()
+        self.assertFalse(self.app.busy)
+
+    def test_vad_and_ptt_use_selected_microphone_and_report_source(self):
+        self.settings.audio_source = "microphone"
+        self.settings.audio_device = "USB"
+        self.app.push_to_talk()
+        views = self.finish()
+        self.assertTrue(any("МИКРОФОН" in (v.status or "") for v in views))
+        self.settings.vad_enabled = True
+        self.app.audio()
+        self.app.source_future.result(2)
+        views = self.app.poll()
+        self.assertTrue(any("МИКРОФОН" in (v.status or "") for v in views))
+        self.assertEqual(self.deps.audio.record.call_count, 2)
+        for call in self.deps.audio.record.call_args_list:
+            self.assertEqual(call.args[4], "USB")
+            self.assertEqual(call.kwargs["source"], "microphone")
+
+    def test_ptt_review_requires_confirmation_even_when_vad_auto_submits(self):
+        from main import GhostAssistApp
+
+        self.cleanup_for_replacement()
+        self.settings.push_to_talk_review = self.settings.auto_send_transcript = True
+        deps = SimpleNamespace(**vars(self.deps))
+        deps.orchestrator = TaskOrchestrator()
+        deps.hotkeys = Mock()
+        with patch("main.StealthHUD"):
+            ui = GhostAssistApp(self.settings, dependencies=deps)
+        self.app = ui.controller
+        with patch("main.TranscriptReview") as review:
+            self.app.push_to_talk()
+            ui.future.result(2)
+            ui.poll()
+            review.assert_called_once()
+            review.return_value.after.assert_not_called()
+            self.assertIs(self.app.orchestrator.state, Lifecycle.WAITING)
+            self.assertFalse(self.deps.llm.provider.generation_requests)
+            review.call_args.args[2]("edited")
+            ui.future.result(2)
+            ui.poll()
+        self.assertEqual(
+            self.app.sessions.snapshot("INTERVIEW")[1][0].question, "edited"
+        )
+
+    def test_vad_auto_submit_only_applies_to_review_of_legacy_source(self):
+        self.settings.vad_enabled = self.settings.auto_send_transcript = True
+
+        def record(*args, **kwargs):
+            kwargs["on_segment"](1, b"wav")
+
+        self.deps.audio.record.side_effect = record
+        self.app.audio()
+        self.app.source_future.result(2)
+        self.app.poll()
+        views = self.finish()
+        self.assertTrue(any(v.kind is ViewKind.REVIEW for v in views))
+        self.assertTrue(self.app.active.auto_submit)
+
     def test_push_to_talk_error_reports_transcription_phase_and_code(self):
         with patch.object(
             self.deps.llm,

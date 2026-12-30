@@ -138,7 +138,7 @@ class GhostAssistApp:
                     self.review = None
 
         self.review = TranscriptReview(self.hud.root, text, submit, self.cancel_review)
-        if self.settings.auto_send_transcript:
+        if self.controller.active and self.controller.active.auto_submit:
 
             def auto_submit():
                 if (

@@ -7,6 +7,27 @@ from core.orchestrator import AwaitInput, Lifecycle, TaskOrchestrator
 
 
 class OrchestratorTests(unittest.TestCase):
+    def test_late_progress_from_transcription_cannot_overwrite_generation(self):
+        callbacks = []
+
+        def transcribe(request, cancel, publish):
+            callbacks.append(publish)
+            return AwaitInput("question")
+
+        def generate(request, cancel, publish):
+            publish(TaskStatus.CHUNK, "answer")
+            callbacks[0](TaskStatus.PROGRESS, "transcribing")
+            return "answer"
+
+        self.orchestrator.prepare(TaskRequest("q", "text/plain"))
+        self.orchestrator.start(transcribe, 2)
+        self.orchestrator.future.result(1)
+        self.orchestrator.drain()
+        self.orchestrator.start(generate, 2)
+        self.orchestrator.future.result(1)
+        events = self.orchestrator.drain()
+        self.assertEqual([e.text for e in events if e.text], ["answer", "answer"])
+
     def test_waiting_keeps_id_and_releases_handler_before_resume(self):
         request = TaskRequest("q", "text/plain")
         self.orchestrator.prepare(request)

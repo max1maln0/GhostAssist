@@ -11,7 +11,8 @@ from uuid import UUID
 from core.audio_queue import AudioError, SegmentQueue
 from core.context_manager import ContextManager
 from core.contracts import CancellationSignal, TaskError, TaskRequest, TaskStatus
-from core.live_audio import AudioMode, LiveAudio
+from core.diagnostics import diagnostic_message
+from core.live_audio import TERMINAL_ERRORS, AudioMode, LiveAudio
 from core.orchestrator import AwaitInput, Lifecycle, TaskFailure
 from core.platform_contracts import ScreenCaptureError
 from core.provider_contracts import ProviderError
@@ -49,6 +50,7 @@ class Operation:
     queued_at: float = 0
     first_chunk: bool = False
     stage: str = "task"
+    auto_submit: bool = False
 
 
 class ApplicationController:
@@ -124,7 +126,9 @@ class ApplicationController:
         if self.closing or self.active is not None or self.orchestrator.busy:
             return False
         if not segment and (
-            self.source_future is not None or self.segments is not None
+            self.source_future is not None
+            or self.live_future is not None
+            or self.segments is not None
         ):
             return False
         if not segment:
@@ -215,9 +219,9 @@ class ApplicationController:
             elif not self.busy and not self.closing:
                 self._monitor()
             return
-        self.push_to_talk(review=True)
+        self.push_to_talk(review=True, auto_submit=self.settings.auto_send_transcript)
 
-    def push_to_talk(self, *, review=None):
+    def push_to_talk(self, *, review=None, auto_submit=False):
         if (
             self.active
             and self.active.kind == "audio"
@@ -228,11 +232,17 @@ class ApplicationController:
         if self._begin("audio"):
             if review is None:
                 review = self.settings.push_to_talk_review
+            self.active.auto_submit = auto_submit
             self._transcribe(review=review)
 
     def _transcribe(self, data=None, *, review=True):
         operation = self.active
-        self._display("", "СЛУШАЮ СИСТЕМУ" if data is None else "VAD · ТРАНСКРИБАЦИЯ")
+        status = (
+            "СЛУШАЮ МИКРОФОН"
+            if self.settings.audio_source == "microphone"
+            else "СЛУШАЮ СИСТЕМУ"
+        )
+        self._display("", status if data is None else "VAD · ТРАНСКРИБАЦИЯ")
 
         def work(request, cancel, publish):
             audio = data
@@ -324,8 +334,10 @@ class ApplicationController:
             self.settings.audio_device,
             vad_options=self._vad_options(),
             on_segment=queue.put,
+            source=self.settings.audio_source,
         )
-        self._display("", "VAD · ЗАПИСЬ")
+        source = "МИКРОФОН" if self.settings.audio_source == "microphone" else "СИСТЕМА"
+        self._display("", f"VAD · ЗАПИСЬ · {source}")
 
     def _vad_options(self):
         return {
@@ -430,7 +442,11 @@ class ApplicationController:
 
     def answer_latest(self):
         if self.live and self.live_transcripts:
-            self._queue_live_answer(self.live_transcripts[-1])
+            # An explicit request during debounce takes ownership of that
+            # turn. Otherwise Auto could issue another request after it ends.
+            question = self.live_detector.pending or self.live_transcripts[-1]
+            if self._queue_live_answer(question):
+                self.live_detector.pending = ""
 
     def _queue_live_answer(self, text):
         identity = words(text)
@@ -439,15 +455,16 @@ class ApplicationController:
             and self.active.kind == "live_answer"
             and words(self.active.question) == identity
         ) or any(words(item[0]) == identity for item in self.live_answers):
-            return
+            return False
         if len(self.live_answers) >= self.settings.live_queue_size:
             self.live_answer_drops += 1
             self._display(status="LIVE · ОЧЕРЕДЬ ОТВЕТОВ ЗАПОЛНЕНА")
-            return
+            return False
         context = (
             tuple(self.live_transcripts)[-5:-1] if self.settings.memory_enabled else ()
         )
         self.live_answers.append((text, context, monotonic()))
+        return True
 
     def _live_answer(self, text, context, queued_at):
         if self.live_requests >= self.settings.live_request_limit:
@@ -477,13 +494,22 @@ class ApplicationController:
             return
         status, interim, finals = self.live.drain()
         error = self.live.take_error()
-        if error:
-            self._display(diagnostic=error)
         if self.live.stop.is_set() or monotonic() >= self.live_until:
+            # A failure may race the drain. Stopping an in-flight answer also
+            # clears its views, so report the terminal error after shutdown.
+            error = self.live.take_error() or error
             self.stop_live()
-            if status:
+            if error and error[1] in TERMINAL_ERRORS:
+                self._display(
+                    diagnostic_message(*error) or "Проверьте настройки провайдера.",
+                    "ОШИБКА · LIVE ОСТАНОВЛЕНО",
+                    error,
+                )
+            elif status and status.startswith("LIVE · ЛИМИТ"):
                 self._display(status=status)
             return
+        if error:
+            self._display(diagnostic=error)
         if status and not self.active:
             self._display(status=status)
         if self.live.lost != self.live_input_drops and not self.active:
@@ -557,6 +583,15 @@ class ApplicationController:
             not self.busy
             or (self.live and not self.active and not self.orchestrator.busy)
         ):
+            # The raw Live transcript ring and pending questions are also
+            # context. Do not feed TEST speech into INTERVIEW or vice versa.
+            self.live_answers.clear()
+            self.live_transcripts.clear()
+            self.live_seen.clear()
+            self.live_detector.pending = ""
+            self.live_detector.recent.clear()
+            if self.live:
+                self.live.discard_transcripts()
             mode = self.context.toggle_mode()
             self._display(f"Режим {mode}", f"[{mode}] ГОТОВО")
 
@@ -589,6 +624,11 @@ class ApplicationController:
                 )
                 self._display(event.text, "ПРОВЕРЬТЕ ТРАНСКРИПЦИЮ")
             elif event.status is TaskStatus.FAILED:
+                if (
+                    operation.kind == "live_answer"
+                    and event.error.code in TERMINAL_ERRORS
+                ):
+                    self.stop_live()
                 self._display(
                     event.error.message, "ОШИБКА", (operation.stage, event.error.code)
                 )
@@ -638,6 +678,7 @@ class ApplicationController:
             if self.active is None:
                 segment = self.segments.get()
                 if segment is not None and self._begin("audio", segment=True):
+                    self.active.auto_submit = self.settings.auto_send_transcript
                     self._transcribe(segment[1])
                 elif self.source_future is None:
                     self.segments.close()

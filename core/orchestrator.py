@@ -75,11 +75,14 @@ class TaskOrchestrator:
     @property
     def busy(self):
         with self._lock:
-            return self._state in (
-                Lifecycle.CREATED,
-                Lifecycle.RUNNING,
-                Lifecycle.WAITING,
-            ) or bool(self._future and not self._future.done())
+            # A worker can finish after the consumer's drain but before its
+            # busy check. Keep ownership until the terminal event is read.
+            return (
+                bool(self._events)
+                or self._state
+                in (Lifecycle.CREATED, Lifecycle.RUNNING, Lifecycle.WAITING)
+                or bool(self._future and not self._future.done())
+            )
 
     def prepare(self, request: TaskRequest):
         with self._lock:
@@ -115,22 +118,30 @@ class TaskOrchestrator:
                 timeout, self._expire, args=(request.task_id, self._phase)
             )
             self._timer.daemon = True
-            self._future = self._executor.submit(self._run, request, token, handler)
+            self._future = self._executor.submit(
+                self._run, request, token, handler, self._phase
+            )
             self._timer.start()
 
-    def _publish(self, task_id, status, text):
+    def _publish(self, task_id, phase, status, text):
         if status not in (TaskStatus.CHUNK, TaskStatus.PROGRESS):
             raise ValueError("only progress and chunk events can be published")
         with self._lock:
-            if self._state is Lifecycle.RUNNING and self._request.task_id == task_id:
+            if (
+                self._state is Lifecycle.RUNNING
+                and self._request.task_id == task_id
+                and self._phase == phase
+            ):
                 self._events.append(TaskEvent(task_id, status, text=text))
 
-    def _run(self, request, token, handler):
+    def _run(self, request, token, handler, phase):
         try:
             result = handler(
                 request,
                 token,
-                lambda status, text=None: self._publish(request.task_id, status, text),
+                lambda status, text=None: self._publish(
+                    request.task_id, phase, status, text
+                ),
             )
         except TaskFailure as exc:
             self._finish(request.task_id, Lifecycle.FAILED, error=exc.error)

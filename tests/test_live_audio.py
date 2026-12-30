@@ -8,11 +8,41 @@ from config.settings import Settings
 from core.controller import ApplicationController
 from core.live_audio import LiveAudio
 from core.orchestrator import TaskOrchestrator
-from core.question_detector import Decision, QuestionDetector
+from core.provider_contracts import ProviderError, ProviderErrorCode
+from core.question_detector import Decision, QuestionDetector, words
 from core.streaming_stt import Transcript
 
 
 class QuestionTests(unittest.TestCase):
+    def test_short_followups_technical_requests_and_dangling_phrases(self):
+        detector = QuestionDetector()
+        for text in (
+            "А почему?",
+            "Why?",
+            "Explain TLS",
+            "Опишите ACID",
+            "В чём разница между PUT и PATCH",
+        ):
+            self.assertIs(detector.classify(text), Decision.ANSWER, text)
+        for text in ("Explain the", "Расскажите про", "Как подключиться к"):
+            self.assertIs(detector.classify(text), Decision.WAIT, text)
+        self.assertIs(detector.classify("почему"), Decision.WAIT)
+        self.assertIs(detector.classify("okay?"), Decision.IGNORE)
+
+    def test_acknowledgment_does_not_replace_or_join_a_question(self):
+        detector = QuestionDetector()
+        detector.add("Как работает DNS?", 1)
+        detector.add("Спасибо!", 1.4)
+        self.assertEqual(detector.take(1.6), "Как работает DNS?")
+
+    def test_distinct_language_names_do_not_collapse_to_duplicate(self):
+        detector = QuestionDetector()
+        for index, name in enumerate(("C", "C++", "C#")):
+            question = f"What is {name}?"
+            detector.add(question, index)
+            self.assertEqual(detector.take(index + 0.6), question)
+        self.assertEqual(words("C++"), words("c++?"))
+
     def test_independent_finals_inside_debounce_are_two_questions(self):
         detector = QuestionDetector()
         first = "Explain TCP flow control"
@@ -63,6 +93,169 @@ class QuestionTests(unittest.TestCase):
 
 
 class LiveControllerTests(unittest.TestCase):
+    def test_terminal_wav_failure_stops_capture_and_skips_queued_audio(self):
+        self.deps.streaming_stt = None
+        self.deps.llm.transcribe = Mock()
+        for code in (
+            ProviderErrorCode.AUTH_FAILED,
+            ProviderErrorCode.RATE_LIMIT,
+            ProviderErrorCode.MODEL_UNAVAILABLE,
+        ):
+            with self.subTest(code=code):
+                self.deps.llm.transcribe.reset_mock()
+                self.deps.llm.transcribe.side_effect = ProviderError(code, "private")
+                self.app.start_live()
+                source = self.app.live
+                source._segment(1, b"failed", 900)
+                source._segment(2, b"stale", 900)
+                self.app.live_future.result(1)
+                self.app.source_future.result(1)
+                views = self.app.poll()
+                self.assertFalse(self.app.busy)
+                self.assertIsNone(self.app.live)
+                self.assertIsNone(source.segments.get())
+                self.assertIn(
+                    ("transcription", code.value), [v.diagnostic for v in views]
+                )
+                self.assertFalse(any("private" in (v.text or "") for v in views))
+                self.deps.llm.transcribe.assert_called_once_with(b"failed", source.stop)
+
+    def test_transient_wav_failure_does_not_abort_next_turn(self):
+        self.deps.streaming_stt = None
+        self.deps.llm.transcribe = Mock(
+            side_effect=[ProviderError(ProviderErrorCode.TIMEOUT, "private"), "fresh"]
+        )
+        self.app.start_live()
+        self.app.live._segment(1, b"failed", 900)
+        self.app.live._segment(2, b"good", 900)
+        deadline = time.monotonic() + 1
+        while not self.app.live_transcripts and time.monotonic() < deadline:
+            self.app.poll()
+            time.sleep(0.005)
+        self.assertEqual(list(self.app.live_transcripts), ["fresh"])
+        self.assertTrue(self.app.monitoring)
+        self.assertEqual(self.deps.llm.transcribe.call_count, 2)
+
+    def test_generation_auth_failure_stops_live_and_discards_queued_requests(self):
+        self.deps.llm.generate.side_effect = ProviderError(
+            ProviderErrorCode.AUTH_FAILED, "Доступ отклонён."
+        )
+        self.app.switch_live_mode()
+        self.app.start_live()
+        stamp = time.monotonic() - 1
+        self.app.live.emit(Transcript(1, stamp, "What is TLS?", True))
+        self.app.live.emit(Transcript(2, stamp + 0.1, "What is TCP?", True))
+        self.app.poll()
+        self.assertTrue(self.app.live_answers)
+        views = self.wait_answer()
+        self.wait_source()
+        self.assertIn(("generation", "auth_failed"), [v.diagnostic for v in views])
+        self.assertFalse(self.app.busy)
+        self.assertFalse(self.app.live_answers)
+        self.assertFalse(self.app.sessions.snapshot("TEST")[1])
+        self.assertEqual(self.deps.llm.generate.call_count, 1)
+
+    def test_context_switch_discards_final_for_previously_seen_interim(self):
+        self.app.start_live()
+        self.emit(1, "private partial", final=False)
+        self.app.switch_mode()
+        views = self.emit(1, "private final")
+        self.assertFalse(any("private" in (v.text or "") for v in views))
+        self.emit(2, "fresh")
+        self.assertEqual(list(self.app.live_transcripts), ["fresh"])
+
+    def test_context_switch_discards_in_flight_queued_and_unfinished_wav(self):
+        entered, release, finished = (
+            threading.Event(),
+            threading.Event(),
+            threading.Event(),
+        )
+        self.deps.streaming_stt = None
+
+        def transcribe(wav, cancel):
+            if wav == b"first":
+                entered.set()
+                release.wait(2)
+            if wav == b"fresh":
+                finished.set()
+            return wav.decode()
+
+        self.deps.llm.transcribe = Mock(side_effect=transcribe)
+        self.app.start_live()
+        live = self.app.live
+        live._segment(1, b"first", 900)
+        self.assertTrue(entered.wait(1))
+        live._segment(2, b"queued", 900)
+        live._speech()
+        self.app.switch_mode()
+        live._segment(3, b"unfinished", 900)
+        live._speech()
+        live._segment(4, b"fresh", 900)
+        release.set()
+        self.assertTrue(finished.wait(1))
+        deadline = time.monotonic() + 1
+        while not self.app.live_transcripts and time.monotonic() < deadline:
+            self.app.poll()
+            time.sleep(0.005)
+        self.assertEqual(list(self.app.live_transcripts), ["fresh"])
+        self.assertEqual(self.deps.llm.transcribe.call_count, 2)
+
+    def test_context_switch_flushes_recent_and_unread_transcripts(self):
+        self.app.start_live()
+        self.emit(1, "private TEST context")
+        self.app.answer_latest()
+        self.app.live.emit(Transcript(2, time.monotonic(), "unread TEST turn", True))
+        self.app.switch_mode()
+        self.app.poll()
+        self.app.answer_latest()
+        self.app.poll()
+        self.deps.llm.generate.assert_not_called()
+        self.assertFalse(self.app.live_transcripts)
+        self.emit(3, "new question")
+        self.app.answer_latest()
+        self.app.poll()
+        self.wait_answer()
+        request = self.deps.llm.generate.call_args
+        self.assertEqual(request.args[0], b"new question")
+        self.assertEqual(self.app.sessions.snapshot("TEST")[1], ())
+        self.assertEqual(
+            self.app.sessions.snapshot("INTERVIEW")[1][0].question, "new question"
+        )
+
+    def test_manual_answer_during_debounce_prevents_second_automatic_request(self):
+        self.app.switch_live_mode()
+        self.app.start_live()
+        self.app.live_detector.debounce = 5
+        self.emit(1, "Explain TCP flow control")
+        self.app.answer_latest()
+        self.app.poll()
+        self.wait_answer()
+        self.app.live_detector.debounce = 0.1
+        self.app.poll()
+        self.wait_answer()
+        self.assertEqual(self.deps.llm.generate.call_count, 1)
+
+    def test_cancelled_live_stt_releases_resources_before_new_task(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def delayed(*args):
+            entered.set()
+            release.wait(2)
+
+        self.deps.streaming_stt.run = delayed
+        self.app.start_live()
+        self.assertTrue(entered.wait(1))
+        self.app.stop_live()
+        self.app.source_future.result(1)
+        self.app.poll()
+        try:
+            self.app.push_to_talk()
+            self.assertIsNone(self.app.active)
+        finally:
+            release.set()
+        self.wait_source()
+        self.assertFalse(self.app.busy)
+
     def test_close_final_questions_queue_in_order_during_live_capture(self):
         self.app.switch_live_mode()
         self.app.start_live()
