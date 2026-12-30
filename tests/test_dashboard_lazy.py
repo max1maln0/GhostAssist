@@ -78,15 +78,23 @@ class LazyDashboardTests(unittest.TestCase):
         self.assertEqual(len(self.app.timings["navigation_ms"]), 108)
 
     def test_failed_page_keeps_previous_page_and_can_retry(self):
+        def wheel():
+            return self.app.bind_all("<MouseWheel>").strip()
+
+        original = wheel()
+        self.assertTrue(original)
         with patch.object(
             PAGES["providers"][1], "build", side_effect=RuntimeError("private")
         ):
             self.app.navigate("providers")
         self.assertEqual(self.app.current_page, "overview")
+        self.assertEqual(wheel(), original)
         self.assertNotIn("providers", self.app.pages)
         self.assertNotIn("private", self.app.last_error)
         self.app.navigate("providers")
         self.assertEqual(self.app.current_page, "providers")
+        self.assertIn(original, wheel())
+        self.assertNotEqual(wheel(), original)
 
     def test_interview_room_uses_confirmed_state_and_explicit_commands(self):
         app = self.app

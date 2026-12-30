@@ -77,6 +77,7 @@ class ScrollbarBridge:
 
 class ScrollablePage(ctk.CTkScrollableFrame):
     def __init__(self, master, **kwargs):
+        self._page_bindings = []
         super().__init__(master, **kwargs)
         # Until the first canvas Configure, Tk sizes the window to its labels.
         # Constrain it up front or wrapping shrinks the entire page repeatedly.
@@ -88,6 +89,15 @@ class ScrollablePage(ctk.CTkScrollableFrame):
         self._parent_canvas.itemconfigure(self._create_window_id, width=width)
         self.scroll_bridge = ScrollbarBridge(self, self._scrollbar)
         self._parent_canvas.configure(yscrollcommand=self.scroll_bridge.set)
+
+    def bind_all(self, sequence=None, func=None, add=None):
+        # CTk installs wheel and Shift callbacks during construction. Python
+        # 3.10's bind_all leaves those Tcl commands unowned, even at shutdown.
+        if not callable(func):
+            return super().bind_all(sequence, func, add)
+        command = self._bind(("bind", "all"), sequence, func, add, True)
+        self._page_bindings.append((sequence, command))
+        return command
 
     def finish_build(self):
         # Stacked pages remain mapped. Tab must never reach an editor behind
@@ -113,6 +123,16 @@ class ScrollablePage(ctk.CTkScrollableFrame):
 
     def destroy(self):
         self.scroll_bridge.close()
+        # Drop only this page's scripts, including after a failed build.
+        # On 3.10 unbind_all would also remove the working pages' shortcuts.
+        for sequence, command in self._page_bindings:
+            target = ("bind", "all", sequence)
+            script = self.tk.call(*target)
+            prefix = f'if {{"[{command} '
+            kept = [line for line in script.splitlines() if not line.startswith(prefix)]
+            self.tk.call(*target, "\n".join(kept))
+        self._page_bindings.clear()
+        # Frame.destroy deletes the registered Tcl commands.
         super().destroy()
 
 
