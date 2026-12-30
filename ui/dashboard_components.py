@@ -78,6 +78,14 @@ class ScrollbarBridge:
 class ScrollablePage(ctk.CTkScrollableFrame):
     def __init__(self, master, **kwargs):
         super().__init__(master, **kwargs)
+        # Until the first canvas Configure, Tk sizes the window to its labels.
+        # Constrain it up front or wrapping shrinks the entire page repeatedly.
+        scale = self._get_widget_scaling()
+        viewport = master.winfo_width()
+        if viewport <= 1:
+            viewport = int(getattr(master, "initial_width", 760) * scale)
+        width = max(1, viewport - self._scrollbar.winfo_reqwidth())
+        self._parent_canvas.itemconfigure(self._create_window_id, width=width)
         self.scroll_bridge = ScrollbarBridge(self, self._scrollbar)
         self._parent_canvas.configure(yscrollcommand=self.scroll_bridge.set)
 
@@ -113,9 +121,10 @@ def label(parent, text, *, muted=False, size=14, bold=False):
         parent,
         text=text,
         text_color=TEXT_MUTED if muted else TEXT,
-        font=("Segoe UI", size, "bold" if bold else "normal"),
+        font=(FONT[0], size, "bold" if bold else "normal"),
         anchor="w",
         justify="left",
+        wraplength=480,
         height=0,
     )
 
@@ -159,6 +168,7 @@ def button(parent, text, command, *, primary=False, width=160):
         fg_color=ACCENT_GREEN if primary else BORDER_COLOR,
         hover_color=ACCENT_HOVER if primary else "#334155",
         text_color="#021c14" if primary else TEXT,
+        text_color_disabled="#8497AF",
     )
 
 

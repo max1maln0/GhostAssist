@@ -56,6 +56,7 @@ from ui.dashboard_theme import (
     VERSION,
 )
 from ui.tray import Tray
+from ui.window_privacy import apply_window_privacy
 
 PAGES = {
     "overview": ("Обзор", overview),
@@ -83,6 +84,7 @@ class DashboardApp(
         started = perf_counter()
         ctk.set_appearance_mode("dark")
         super().__init__(fg_color=BG_DARK)
+        self.window_privacy = apply_window_privacy(self)
         self.timings = {
             "tk_ms": (perf_counter() - started) * 1000,
             "pages_ms": {},
@@ -129,14 +131,16 @@ class DashboardApp(
         self.restart_pending = self.closing = self.saving = False
         self.live_state, self.session_counts = None, (0, 0)
         self.conversation_state = None
+        self.task_state = "idle"
+        self.profile_restart = None
         self.current_page = None
-        self.title("GhostAssist — Dashboard 2.0")
+        self.title("GhostAssist")
         scale = self._get_window_scaling()
         width = min(1100, int(self.winfo_screenwidth() / scale) - 40)
         height = min(750, int(self.winfo_screenheight() / scale) - 80)
         self.geometry(f"{width}x{height}+20+20")
         self.minsize(min(760, width), min(520, height))
-        self._setup_layout()
+        self._setup_layout(width)
         self.syncing_form = False
         self.sync_form()
         self.bind("<Configure>", self._resize_footer, add="+")
@@ -152,7 +156,7 @@ class DashboardApp(
         self.timings["construction_ms"] = (perf_counter() - started) * 1000
         self.after(100, self._poll_process)
 
-    def _setup_layout(self):
+    def _setup_layout(self, width):
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(1, weight=1)
         sidebar = ctk.CTkFrame(self, width=190, corner_radius=0, fg_color=SURFACE_CARD)
@@ -171,12 +175,18 @@ class DashboardApp(
                 sidebar, title, lambda key=key: self.navigate(key), width=164
             )
             control.grid(row=index, column=0, padx=12, pady=5, sticky="ew")
-            control.configure(fg_color="transparent", text_color=TEXT_MUTED)
+            control.configure(
+                fg_color="transparent",
+                text_color=TEXT_MUTED,
+                anchor="w",
+                border_spacing=12,
+                height=40,
+            )
             self.nav_buttons[key] = control
         sidebar.grid_rowconfigure(10, weight=1)
         label(
             sidebar,
-            "LOCAL • PRIVATE\n" + VERSION.split(" · ", 1)[0],
+            "GhostAssist  /  " + VERSION.split(" · ", 1)[0].removeprefix("Stage "),
             muted=True,
             size=11,
         ).grid(row=11, column=0, padx=18, pady=22, sticky="sw")
@@ -188,7 +198,7 @@ class DashboardApp(
         self.run_btn = button(
             header,
             "Запустить службу",
-            self.toggle_assistant_process,
+            self._run_or_configure,
             primary=True,
             width=190,
         )
@@ -196,6 +206,7 @@ class DashboardApp(
         self.status_text = label(header, "● Служба остановлена", muted=True, size=12)
         self.status_text.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         self.content = ctk.CTkFrame(self, fg_color="transparent")
+        self.content.initial_width = width - 190 - 34
         self.content.grid(row=1, column=1, sticky="nsew", padx=(18, 16))
         self.content.grid_rowconfigure(0, weight=1)
         self.content.grid_columnconfigure(0, weight=1)
@@ -209,6 +220,7 @@ class DashboardApp(
         footer.grid(row=2, column=1, sticky="ew")
         footer.grid_columnconfigure(0, weight=1)
         self.change_status = label(footer, "Настройки сохранены", muted=True, size=12)
+        self.footer = footer
         self.change_status.grid(
             row=0, column=0, columnspan=3, sticky="ew", padx=20, pady=(12, 8)
         )
@@ -233,6 +245,12 @@ class DashboardApp(
             )
         self.variable("ACTIVE_PROFILE")
         self.navigate("overview")
+
+    def _run_or_configure(self):
+        if not self._service_running() and not self.settings.has_api_key:
+            self.navigate("providers")
+            return
+        self.toggle_assistant_process()
 
     def destroy(self):
         self.destroying = True
@@ -287,8 +305,8 @@ class DashboardApp(
             if self.integrations:
                 self._refresh_devices()
         self._summary_snapshot = None
-        self.refresh_provider_info()
-        self.refresh_key_states()
+        if page == "providers":
+            self.refresh_key_states()
         self.timings["pages_ms"][page] = (perf_counter() - started) * 1000
         return frame
 
@@ -308,16 +326,41 @@ class DashboardApp(
             return
         previous = self.current_page
         if previous is not None:
-            self.pages[previous].grid_remove()
+            # Move focus off the editor that is about to be covered.
+            self.content.focus_set()
             self.nav_buttons[previous].configure(
                 fg_color="transparent", text_color=TEXT_MUTED
             )
-        frame.grid(row=0, column=0, sticky="nsew")
+        if not frame._parent_frame.grid_info():
+            frame.grid(row=0, column=0, sticky="nsew")
+        frame._parent_frame.tkraise()
         self.current_page = page
         self.page_title.configure(text=PAGES[page][0])
-        self.nav_buttons[page].configure(fg_color="#064e3b", text_color=ACCENT_GREEN)
+        self.nav_buttons[page].configure(fg_color="#103934", text_color="#62EBC3")
+        self._update_footer()
         self.refresh_summary()
         self.timings["navigation_ms"].append((perf_counter() - started) * 1000)
+
+    def _update_footer(self):
+        # Keep settings actions out of the way during a conversation.
+        clean = not (self.draft.changes or self.saving or self.last_error)
+        show = not clean or self._restart_needed()
+        if show == getattr(self, "_show_footer", None):
+            return
+        self._show_footer = show
+        if show:
+            self.footer.grid()
+        else:
+            self.footer.grid_remove()
+
+    def _restart_needed(self):
+        return bool(
+            self.applied
+            and (
+                self.applied["signature"] != service_signature(self.settings)
+                or self.profile_restart is self.assistant_process
+            )
+        )
 
     def set_error(self, text):
         self.last_error = text or "Не удалось выполнить операцию."
@@ -347,7 +390,7 @@ class DashboardApp(
         self.refresh_summary()
 
     def refresh_summary(self):
-        if not hasattr(self, "overview_summary"):
+        if not hasattr(self, "room_buttons"):
             return
         snapshot = (
             self.external_service,
@@ -359,13 +402,17 @@ class DashboardApp(
             self.session_counts,
             tuple(self.live_state or ()),
             self.conversation_state,
+            self.task_state,
+            id(self.running_settings),
+            id(self.profile_restart),
             bool(self.dashboard_hotkey),
             self.applied and self.applied["signature"],
         )
         if snapshot == getattr(self, "_summary_snapshot", None):
             return
         self._summary_snapshot = snapshot
-        self.refresh_provider_info()
+        if "providers" in self.pages:
+            self.refresh_provider_info()
         state = "external" if self.external_service else self.service_state
         text = {
             "stopped": "Служба остановлена",
@@ -379,32 +426,21 @@ class DashboardApp(
             text="● " + text,
             text_color=ACCENT_GREEN if state == "running" else TEXT_MUTED,
         )
-        self.overview_status.configure(text=text)
-        for control in (self.run_btn, self.overview_run):
-            control.configure(
-                text="Остановить службу"
-                if self._service_running()
-                else "Запустить службу",
-                state="disabled"
-                if state in ("starting", "stopping", "external") or self.saving
-                else "normal",
-            )
-        bindings = self.applied or {
-            purpose: self.settings.resolve_binding(purpose)
-            for purpose in ("generation", "transcription")
-        }
-        if self.external_service:
-            summary = "Конфигурация внешней службы неизвестна Dashboard.\nСохранённые параметры доступны на странице «Провайдеры»."
-        else:
-            summary = f"Генерация: {' / '.join(bindings['generation'])}\nТранскрибация: {' / '.join(bindings['transcription'])}"
-            live = self.live_state
-            summary += f"\nРежим: {live[0] if live else '—'} · запись: {'активна' if live and live[3] else 'не активна'}"
-            summary += "\nVAD: " + (
-                "включён в конфигурации; мониторинг запускается пользователем"
-                if (self.applied["vad"] if self.applied else self.settings.vad_enabled)
-                else "выключен"
-            )
-        self.overview_summary.configure(text=summary)
+        owned = self._service_running()
+        self.run_btn.configure(
+            text="Остановить службу"
+            if owned
+            else "Запустить службу"
+            if self.settings.has_api_key
+            else "Настроить ключ",
+            fg_color="#512738" if owned else ACCENT_GREEN,
+            hover_color="#723045" if owned else "#059669",
+            text_color="#ffbbc6" if owned else "#021c14",
+            state="disabled"
+            if state in ("starting", "stopping", "external") or self.saving
+            else "normal",
+        )
+        overview.render(self, state)
         if "audio" in self.pages:
             mode, activity = self.conversation_state or ("—", "idle")
             activity_label = {
@@ -412,9 +448,10 @@ class DashboardApp(
                 "paused": "пауза",
                 "listening": "захват активен",
             }[activity]
-            self.conversation_label.configure(text=f"{mode} · {activity_label}")
+            self.conversation_label.configure(
+                text=f"{overview.MODES.get(mode, mode)} · {activity_label}"
+            )
         session = f"Сессия  TEST {self.session_counts[0]} · INTERVIEW {self.session_counts[1]}"
-        self.session_status.configure(text=session)
         if "profiles" in self.pages:
             self.memory_status.configure(text=session + " · история только в RAM")
         if "screen" in self.pages:
@@ -429,23 +466,18 @@ class DashboardApp(
                 control.configure(state="normal" if state == "running" else "disabled")
             self.screen_hotkeys.configure(
                 text=" · ".join(
-                    f"{HOTKEY_LABELS[key.lower()]}: {format_hotkey(getattr(self.settings, key.lower()))}"
+                    f"{HOTKEY_LABELS[key.lower()]}: {format_hotkey(getattr(self.running_settings or self.settings, key.lower()))}"
                     for key in ("HOTKEY_SCREEN", "HOTKEY_SNIP", "HOTKEY_HUD")
                 )
             )
         diagnostic = self.last_error or "Ошибок не зарегистрировано"
-        for widget in (
-            self.overview_error,
-            *([self.system_error] if "system" in self.pages else []),
-        ):
-            widget.configure(
+        if "system" in self.pages:
+            self.system_error.configure(
                 text=diagnostic, text_color=ERROR if self.last_error else TEXT_MUTED
             )
         dirty = len(self.draft.changes)
-        pending = bool(
-            self.applied
-            and self.applied["signature"] != service_signature(self.settings)
-        )
+        pending = self._restart_needed()
+        self._update_footer()
         status_prefix = (
             "Последняя ошибка: " + self.last_error + "\n" if self.last_error else ""
         )

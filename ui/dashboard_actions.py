@@ -1,5 +1,6 @@
 """Tk-side form actions; all settings writes use persist_changes."""
 
+import sys
 from dataclasses import dataclass, field
 from tkinter import StringVar, messagebox
 
@@ -59,8 +60,6 @@ class SettingsActions:
         if not self.syncing_form:
             self.draft.stage(key, self.variables[key].get())
             self.refresh_summary()
-            if key.startswith(("GENERATION_", "TRANSCRIPTION_")):
-                self.refresh_provider_info()
 
     def sync_form(self, remaining=None):
         self.syncing_form = True
@@ -108,8 +107,14 @@ class SettingsActions:
         for purpose, (menu, info) in self.provider_controls.items():
             provider = self.variable(purpose.upper() + "_PROVIDER").get()
             model = self.variable(purpose.upper() + "_MODEL").get()
+            active = self.applied[purpose] if self.applied else None
+            signature = (provider, model, tuple(active or ()))
+            if getattr(menu, "_rendered_binding", None) == signature:
+                continue
             models = compatible_models(provider, purpose)
-            menu.configure(values=list(models))
+            if list(models) != menu.cget("values"):
+                menu.configure(values=list(models))
+            menu._rendered_binding = signature
             if model not in models:
                 info.configure(
                     text="Неизвестная или несовместимая модель. Выберите модель из списка.",
@@ -117,7 +122,6 @@ class SettingsActions:
                 )
                 continue
             caps = CATALOGS[provider][model]
-            active = self.applied[purpose] if self.applied else None
             active_text = (
                 "\nАктивно в службе: " + " / ".join(active)
                 if active
@@ -295,6 +299,7 @@ class SettingsActions:
 
     def device_selected(self, value):
         self.variable("AUDIO_DEVICE").set("" if value == "По умолчанию" else value)
+        self.device_status.configure(text="Проверьте сигнал на выбранном устройстве.")
 
     def _refresh_devices(self):
         if self.device_jobs.busy:
@@ -333,11 +338,21 @@ class SettingsActions:
             return
         source = self.variable("AUDIO_SOURCE").get()
         device = self.variable("AUDIO_DEVICE").get()
+        if sys.platform == "darwin" and source == "loopback" and not device:
+            self.device_status.configure(
+                text="Сначала выберите виртуальный вход для системного звука Mac."
+            )
+            return
         self.check_device_button.configure(state="disabled")
         self.device_status.configure(text="Короткая локальная проверка захвата…")
 
         def finished(_, error):
             self.check_device_button.configure(state="normal")
+            if self.variable("AUDIO_SOURCE").get() != source:
+                self._refresh_devices()
+                return
+            if self.variable("AUDIO_DEVICE").get() != device:
+                return
             self.device_status.configure(
                 text="Не получен сигнал. Проверьте устройство и источник звука."
                 if error

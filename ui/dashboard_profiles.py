@@ -86,6 +86,10 @@ class ProfileActions:
             )
             return False
         self.profile_original, self.profile_dirty = text, False
+        active = self.running_settings or self.starting_settings
+        if active and active.active_profile == self.loaded_profile:
+            self.profile_restart = self.assistant_process
+            self.refresh_summary()
         self.profile_dirty_label.configure(
             text="Профиль сохранён · для службы требуется перезапуск"
         )

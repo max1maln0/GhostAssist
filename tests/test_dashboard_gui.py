@@ -190,6 +190,21 @@ class DashboardGuiTests(unittest.TestCase):
         self.app.device_selected("По умолчанию")
         self.assertEqual(self.app.variable("AUDIO_DEVICE").get(), "")
 
+    def test_probe_cannot_confirm_a_different_device_or_source(self):
+        app = self.app
+        app.audio_capture = Mock()
+        app.audio_capture.list_devices.return_value = ["Headphones"]
+        app.device_selected("First")
+        app._check_audio_device()
+        app.device_selected("Second")
+        self.pump(app.device_jobs)
+        self.assertNotIn("передаёт", app.device_status.cget("text"))
+        app._check_audio_device()
+        app.variable("AUDIO_SOURCE").set("microphone")
+        self.pump(app.device_jobs)
+        app.audio_capture.list_devices.assert_called_once_with("microphone")
+        self.assertNotIn("передаёт", app.device_status.cget("text"))
+
     def test_metadata_probe_no_generation_and_stale_revision(self):
         with patch(
             "ui.dashboard_actions.check_access",

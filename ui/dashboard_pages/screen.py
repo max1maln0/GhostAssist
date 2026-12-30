@@ -2,6 +2,18 @@ from ui.dashboard_components import button, card, entry, label
 
 
 def build(app, parent):
+    sharing = card(parent, "Демонстрация экрана")
+    label(
+        sharing,
+        app.window_privacy.warning
+        or "Windows подтвердила ограничение захвата окна Dashboard.",
+    ).pack(fill="x")
+    label(
+        sharing,
+        "Показывайте отдельное окно и проверьте предпросмотр. Программа трансляции может не учитывать ограничения Windows. Уведомления и системные диалоги могут быть видны.",
+        muted=True,
+        size=13,
+    ).pack(fill="x", pady=(6, 0))
     body = card(
         parent,
         "Снимок экрана",

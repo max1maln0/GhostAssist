@@ -83,8 +83,11 @@ def run(integrations=False, shutdown_notify=None):
                     app.tray.ready_at - app.tray.started_at
                 ) * 1000
         for name in dashboard.PAGES:
+            opening = perf_counter()
             app.navigate(name)
             app.update_idletasks()
+            if name != "overview":
+                times["first_open_" + name] = (perf_counter() - opening) * 1000
         samples = []
         for index in range(100):
             begin = perf_counter()
