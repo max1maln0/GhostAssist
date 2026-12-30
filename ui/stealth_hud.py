@@ -1,8 +1,5 @@
-import ctypes
-import textwrap
+import sys
 import tkinter as tk
-from ctypes import wintypes
-from tkinter import font
 
 from ui.snipping_tool import exclude_from_capture, window_handle
 
@@ -19,15 +16,24 @@ class StealthHUD:
         self.max_height = max_height
         self.is_visible = True
         self.current_height = initial_height
-
+        self._render_job = None
+        self._next_text = self._rendered_text = "Регистрация горячих клавиш..."
+        self._status = "● ЗАПУСК"
+        self._text_width = 0
         self.root = tk.Tk()
         self._setup_window()
         self._setup_widgets()
-        self._apply_win32_styles()
+        if sys.platform == "win32":
+            self._apply_win32_styles()
+        self.text_widget.bind("<Configure>", self._on_layout)
+        self.text_widget.bind("<Destroy>", self._cancel_render)
 
     def _setup_window(self):
         self.root.title("GhostHUD")
-        self.root.overrideredirect(True)
+        if sys.platform == "win32":
+            self.root.overrideredirect(True)
+        else:
+            self.root.resizable(False, False)
         self.root.attributes("-topmost", True)
         self.root.attributes("-alpha", 0.92)
         self.root.configure(bg="#030712")
@@ -35,8 +41,10 @@ class StealthHUD:
         # Стартовая позиция: верх экрана по центру
         self.screen_w = self.root.winfo_screenwidth()
         self.screen_h = self.root.winfo_screenheight()
-        self.width = min(self.width, self.screen_w - 32)
-        self.max_height = min(self.max_height, self.screen_h - 64)
+        self.width = max(1, min(self.width, self.screen_w - 32))
+        self.max_height = max(1, min(self.max_height, self.screen_h - 64))
+        self.initial_height = max(1, min(self.initial_height, self.max_height))
+        self.current_height = self.initial_height
         self.pos_x = (self.screen_w - self.width) // 2
         self.pos_y = 16
         self.is_docked_top = True
@@ -58,7 +66,7 @@ class StealthHUD:
 
         self.status_label = tk.Label(
             self.header,
-            text="● ЗАПУСК",
+            text=self._status,
             font=("Consolas", 9, "bold"),
             fg="#f59e0b",
             bg="#080e1a",
@@ -77,7 +85,7 @@ class StealthHUD:
         # Моноширинное текстовое поле с автопереносом строк
         self.text_widget = tk.Text(
             self.container,
-            font=("Consolas", 10),
+            font=("Consolas", 10) if sys.platform == "win32" else "TkFixedFont",
             fg="#cbd5e1",
             bg="#080e1a",
             bd=0,
@@ -85,10 +93,13 @@ class StealthHUD:
             wrap=tk.WORD,
         )
         self.text_widget.pack(fill=tk.BOTH, expand=True)
-        self.text_widget.insert("1.0", "Регистрация горячих клавиш...")
+        self.text_widget.insert("1.0", self._rendered_text)
         self.text_widget.config(state=tk.DISABLED)
 
     def _apply_win32_styles(self):
+        import ctypes
+        from ctypes import wintypes
+
         self.root.update_idletasks()
         hwnd = window_handle(self.root)
         user32 = ctypes.windll.user32
@@ -101,39 +112,79 @@ class StealthHUD:
             hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
         )
 
-    def _adjust_window_size(self, text):
-        hud_font = font.Font(font=self.text_widget["font"])
-        columns = max(1, (self.width - 36) // hud_font.measure("M"))
-        height = hud_font.metrics("linespace")
-        lines = sum(
-            max(1, len(textwrap.wrap(line, width=columns))) for line in text.split("\n")
+    def _on_layout(self, event):
+        if event.width > 1 and event.width != self._text_width:
+            self._schedule_render()
+
+    def _schedule_render(self):
+        if self._render_job is None:
+            self._render_job = self.root.after_idle(self._render)
+
+    def _cancel_render(self, event):
+        if self._render_job is not None:
+            self.root.after_cancel(self._render_job)
+            self._render_job = None
+
+    def _render(self):
+        self._render_job = None
+        text = self._next_text
+        widget = self.text_widget
+        width = widget.winfo_width()
+        appended = text.startswith(self._rendered_text)
+        if text != self._rendered_text:
+            widget.config(state=tk.NORMAL)
+            try:
+                if appended:
+                    widget.insert("end-1c", text[len(self._rendered_text) :])
+                else:
+                    widget.delete("1.0", tk.END)
+                    widget.insert("1.0", text)
+                    widget.yview_moveto(0)
+            finally:
+                widget.config(state=tk.DISABLED)
+            self._rendered_text = text
+        if width <= 1 or (
+            appended
+            and width == self._text_width
+            and self.current_height >= self.max_height
+        ):
+            return
+        self._text_width = width
+        # Ask Tk for the actual wrapped height, including blank lines, tabs,
+        # mixed scripts and the last display line. No recursive Tk update.
+        pixels = widget.count("1.0", "end", "update", "ypixels") or 0
+        chrome = self.root.winfo_height() - widget.winfo_height()
+        padding = 2 * widget.winfo_pixels(widget.cget("pady"))
+        height = max(
+            self.initial_height, min(self.max_height, chrome + padding + pixels)
         )
-        self.current_height = max(
-            self.initial_height, min(lines * height + 44, self.max_height)
-        )
-        self._position()
+        if height != self.current_height:
+            self.current_height = height
+            self._position()
 
     def _position(self):
         y = 16 if self.is_docked_top else self.screen_h - self.current_height - 35
         self.root.geometry(f"{self.width}x{self.current_height}+{self.pos_x}+{y}")
 
     def update_text(self, text=None, status=None):
-        if status is not None:
+        if status is not None and status != self._status:
+            self._status = status
             color = "#10b981" if "ГОТОВО" in status else "#f59e0b"
             if status.startswith("ОШИБКА"):
                 color = "#f43f5e"
             self.status_label.config(text=status, fg=color)
-        if text is not None:
-            self.text_widget.config(state=tk.NORMAL)
-            self.text_widget.delete("1.0", tk.END)
-            self.text_widget.insert("1.0", text)
-            self.text_widget.config(state=tk.DISABLED)
-            self.text_widget.see("1.0")
-            self._adjust_window_size(text)
+        if text is not None and text != self._next_text:
+            self._next_text = text
+            self._schedule_render()
 
     def toggle_visibility(self):
         self.is_visible = not self.is_visible
-        self.root.attributes("-alpha", 0.92 if self.is_visible else 0.0)
+        if sys.platform == "win32":
+            self.root.attributes("-alpha", 0.92 if self.is_visible else 0.0)
+        elif self.is_visible:
+            self.root.deiconify()
+        else:
+            self.root.withdraw()
 
     def toggle_dock_position(self):
         self.is_docked_top = not self.is_docked_top
