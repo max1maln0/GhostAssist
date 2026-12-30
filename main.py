@@ -20,6 +20,7 @@ from time import monotonic
 from config.settings import load_settings, service_signature, validate_hotkeys
 from core.controller import ApplicationController, ViewKind
 from core.diagnostics import diagnostic_message
+from core.orchestrator import Lifecycle
 from platform_adapters.composition import build_dependencies, configure_dpi
 from platform_adapters.runtime import SingleInstance
 from ui.snipping_tool import SnippingOverlay
@@ -42,6 +43,30 @@ def report_diagnostic(managed, stage, code):
         print(f"GHOST_ERROR v1 {stage} {code}", flush=True)
     else:
         print(diagnostic_message(stage, code), file=sys.stderr)
+
+
+def task_status(controller):
+    """Report only the foreground phase. Live listening is reported separately."""
+    operation = controller.active
+    if operation is None:
+        return "processing" if controller.busy and not controller.monitoring else "idle"
+    state = controller.orchestrator.state
+    if operation.discard:
+        return "processing"
+    if state is Lifecycle.WAITING:
+        return "review"
+    if state is Lifecycle.CREATED and operation.kind == "screen":
+        return "selecting"
+    if state is Lifecycle.RUNNING:
+        if operation.stage == "generation":
+            return "streaming"
+        if (
+            operation.stage == "audio"
+            and controller.segments is None
+            and not operation.stop.is_set()
+        ):
+            return "recording"
+    return "processing"
 
 
 class GhostAssistApp:
@@ -214,18 +239,15 @@ class GhostAssistApp:
             elif event.kind is ViewKind.DISMISS:
                 self._dismiss()
         if self.managed:
+            task = task_status(self.controller)
+            if task != getattr(self, "_last_task_status", None):
+                self._last_task_status = task
+                print("GHOST_TASK " + task, flush=True)
             state = (
                 self.controller.context.mode,
                 bool(self.hud.is_visible),
                 bool(self.hud.is_docked_top),
-                bool(
-                    self.controller.monitoring
-                    or (
-                        self.controller.active
-                        and self.controller.active.kind == "audio"
-                        and not self.controller.active.stop.is_set()
-                    )
-                ),
+                self.controller.monitoring or task == "recording",
             )
             if state != getattr(self, "_last_state", None):
                 self._last_state = state
@@ -284,6 +306,10 @@ class GhostAssistApp:
                     self.enqueue(self.hud.toggle_dock_position)
                 elif command == b"M":
                     self.enqueue(self.switch_mode)
+                elif command == b"T":
+                    self.enqueue(self.controller.push_to_talk)
+                elif command == b"L":
+                    self.enqueue(self.controller.switch_live_mode)
                 elif command == b"B":
                     self.enqueue(self.controller.start_live)
                 elif command == b"P":

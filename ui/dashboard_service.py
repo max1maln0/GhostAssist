@@ -4,7 +4,7 @@ import json
 import subprocess
 import sys
 import time
-from queue import Empty, Full
+from queue import Empty, Full, Queue
 from threading import Thread
 from tkinter import messagebox
 
@@ -29,6 +29,17 @@ def parse_status(raw):
             parts = line.split()
             if len(parts) == 3 and all(p.isdecimal() and len(p) < 8 for p in parts[1:]):
                 return "session", tuple(map(int, parts[1:]))
+        if line.startswith("GHOST_TASK "):
+            phase = line.removeprefix("GHOST_TASK ")
+            if phase in (
+                "idle",
+                "recording",
+                "review",
+                "processing",
+                "streaming",
+                "selecting",
+            ):
+                return "task", phase
         if line == "GHOST_ERROR task":
             return (
                 "error",
@@ -91,6 +102,32 @@ def parse_status(raw):
     return None
 
 
+def _queue_status(process, updates, status):
+    """One reader per process. Compact bursts without losing the READY handshake."""
+    try:
+        updates.put_nowait((process, status))
+        return
+    except Full:
+        pass
+    latest = {}
+    while True:
+        try:
+            source, (kind, value) = updates.get_nowait()
+        except Empty:
+            break
+        if source is process:
+            latest[kind] = value
+    kind, value = status
+    latest.pop(kind, None)
+    latest[kind] = value
+    if "ready" in latest:
+        updates.put_nowait((process, ("ready", latest.pop("ready"))))
+    for kind in reversed(latest):
+        if updates.full():
+            break
+        updates.put_nowait((process, (kind, latest[kind])))
+
+
 def read_service_status(process, updates):
     try:
         while True:
@@ -103,18 +140,7 @@ def read_service_status(process, updates):
                 continue
             status = parse_status(raw)
             if status:
-                # Replace oldest telemetry on overflow so READY/current state survive.
-                try:
-                    updates.put_nowait((process, status))
-                except Full:
-                    try:
-                        updates.get_nowait()
-                    except Empty:
-                        pass
-                    try:
-                        updates.put_nowait((process, status))
-                    except Full:
-                        pass
+                _queue_status(process, updates, status)
     finally:
         process.stdout.close()
 
@@ -137,6 +163,7 @@ class ServiceActions:
             self.assistant_process = self.running_settings = self.applied = None
             self.session_counts, self.live_state = (0, 0), None
             self.conversation_state = self.starting_settings = None
+            self.task_state = "idle"
             self.stopping_until = self.start_deadline = None
             self.service_state = "stopped"
         if self.closing or self.service_state in ("starting", "stopping"):
@@ -194,6 +221,9 @@ class ServiceActions:
                 self.set_error("Не удалось создать процесс службы.")
                 return
             self.start_deadline = time.monotonic() + 12
+            # A late reader from a previous child must not evict this child's READY.
+            self.service_updates = Queue(32)
+            self.task_state = "idle"
             Thread(
                 target=read_service_status,
                 args=(self.assistant_process, self.service_updates),
@@ -206,7 +236,7 @@ class ServiceActions:
 
     def send_service(self, command):
         if (
-            command not in (b"C", b"H", b"D", b"M", b"B", b"P", b"E", b"A")
+            command not in (b"C", b"H", b"D", b"M", b"T", b"L", b"B", b"P", b"E", b"A")
             or self.service_state != "running"
             or not self._service_running()
         ):
@@ -246,6 +276,8 @@ class ServiceActions:
     def _stop_process(self):
         if self.assistant_process and self.stopping_until is None:
             self.service_state = "stopping"
+            self.task_state = "idle"
+            self.live_state = self.conversation_state = None
             self.start_deadline = None
             self.stopping_until = time.monotonic() + 4
             close_input(self.assistant_process)
@@ -313,9 +345,13 @@ class ServiceActions:
                 source, (kind, value) = self.service_updates.get_nowait()
             except Empty:
                 break
-            if source is not self.assistant_process or self.stopping_until is not None:
+            if (
+                source is None
+                or source is not self.assistant_process
+                or self.stopping_until is not None
+            ):
                 continue
-            if kind == "ready":
+            if kind == "ready" and self.service_state == "starting":
                 self.applied = value
                 self.running_settings = (
                     self.starting_settings
@@ -330,6 +366,8 @@ class ServiceActions:
                 self.live_state = value
             elif kind == "conversation":
                 self.conversation_state = value
+            elif kind == "task":
+                self.task_state = value
             elif kind == "error":
                 received_error = True
                 self.set_error(value)
@@ -343,6 +381,7 @@ class ServiceActions:
                 self.session_counts = (0, 0)
                 self.live_state = None
                 self.conversation_state = None
+                self.task_state = "idle"
                 self.stopping_until = self.start_deadline = None
                 self.service_state = "stopped" if code == 0 else "error"
                 if code and not received_error:

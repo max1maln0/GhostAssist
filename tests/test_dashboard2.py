@@ -1,10 +1,12 @@
 """Dashboard 2.0 regression coverage, with local files and fake network only."""
 
 import io
+import json
 import unittest
 from queue import Queue
+from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from ui.dashboard_service import ServiceActions, parse_status, read_service_status
 
@@ -34,6 +36,83 @@ class ServiceDashboardTests(unittest.TestCase):
             ("conversation", ("live_auto", "listening")),
         )
         self.assertIsNone(parse_status(b"GHOST_LIVE live_auto private"))
+        for code in (
+            "idle",
+            "recording",
+            "review",
+            "processing",
+            "streaming",
+            "selecting",
+        ):
+            self.assertEqual(
+                parse_status(f"GHOST_TASK {code}".encode()), ("task", code)
+            )
+        self.assertIsNone(parse_status(b"GHOST_TASK unknown"))
+        self.assertIsNone(parse_status(b"GHOST_TASK recording private"))
+
+    def test_foreground_status_distinguishes_recording_transcription_and_review(self):
+        from core.orchestrator import Lifecycle
+        from main import task_status
+
+        operation = SimpleNamespace(
+            kind="audio", stage="audio", stop=Event(), discard=False
+        )
+        controller = SimpleNamespace(
+            active=operation,
+            orchestrator=SimpleNamespace(state=Lifecycle.RUNNING),
+            segments=None,
+        )
+        self.assertEqual(task_status(controller), "recording")
+        controller.segments = object()
+        self.assertEqual(task_status(controller), "processing")
+        controller.segments = None
+        operation.stop.set()
+        self.assertEqual(task_status(controller), "processing")
+        operation.stage = "transcription"
+        self.assertEqual(task_status(controller), "processing")
+        controller.orchestrator.state = Lifecycle.WAITING
+        self.assertEqual(task_status(controller), "review")
+        controller.orchestrator.state = Lifecycle.RUNNING
+        operation.stage = "generation"
+        self.assertEqual(task_status(controller), "streaming")
+        operation.discard = True
+        self.assertEqual(task_status(controller), "processing")
+        operation.discard = False
+        operation.kind = "screen"
+        controller.orchestrator.state = Lifecycle.CREATED
+        self.assertEqual(task_status(controller), "selecting")
+        controller.active = None
+        controller.busy = True
+        controller.monitoring = False
+        self.assertEqual(task_status(controller), "processing")
+        controller.monitoring = True
+        self.assertEqual(task_status(controller), "idle")
+
+    def test_managed_poll_only_reports_phase_changes_without_private_text(self):
+        from config.settings import Settings
+        from core.orchestrator import TaskOrchestrator
+        from main import GhostAssistApp
+
+        with patch("main.StealthHUD"):
+            deps = Mock(orchestrator=TaskOrchestrator())
+            app = GhostAssistApp(Settings(_env_file=None), dependencies=deps)
+        self.addCleanup(app.close)
+        app.managed = True
+        with patch("main.print") as output, patch("main.SnippingOverlay"):
+            app.poll()
+            app.poll()
+            app.snip()
+            app.controller.active.question = "private transcript"
+            app.poll()
+            app.poll()
+            app.cancel()
+            app.poll()
+        lines = [call.args[0] for call in output.call_args_list]
+        self.assertNotIn("private transcript", str(lines))
+        self.assertEqual(
+            [line for line in lines if line.startswith("GHOST_TASK ")],
+            ["GHOST_TASK idle", "GHOST_TASK selecting", "GHOST_TASK idle"],
+        )
 
     def test_bounded_status_reader_drops_large_lines(self):
         process = SimpleNamespace(
@@ -90,13 +169,15 @@ class ServiceDashboardTests(unittest.TestCase):
                 pause_live=object(),
                 stop_live=object(),
                 answer_latest=object(),
+                push_to_talk=object(),
+                switch_live_mode=object(),
             ),
             close=object(),
         )
         thread = Thread(target=GhostAssistApp.watch_parent, args=(app, reader))
         try:
             thread.start()
-            os.write(writer, b"HDMBPEA")
+            os.write(writer, b"HDMBPEATL?")
             os.close(writer)
             writer = None
             thread.join(2)
@@ -111,6 +192,8 @@ class ServiceDashboardTests(unittest.TestCase):
                     app.controller.pause_live,
                     app.controller.stop_live,
                     app.controller.answer_latest,
+                    app.controller.push_to_talk,
+                    app.controller.switch_live_mode,
                     app.close,
                 ],
             )
@@ -127,13 +210,53 @@ class ServiceDashboardTests(unittest.TestCase):
             assistant_process=process,
             set_error=Mock(),
         )
-        for command in (b"H", b"D", b"M", b"C"):
+        for command in (b"H", b"D", b"M", b"C", b"T", b"L"):
             self.assertTrue(ServiceActions.send_service(app, command))
         self.assertFalse(ServiceActions.send_service(app, b"unknown"))
-        self.assertEqual(process.stdin.write.call_count, 4)
+        self.assertFalse(ServiceActions.send_service(app, b"TL"))
+        app.service_state = "stopping"
+        self.assertFalse(ServiceActions.send_service(app, b"T"))
+        self.assertFalse(ServiceActions.send_service(app, b"L"))
+        self.assertEqual(process.stdin.write.call_count, 6)
 
 
 class ServiceStatusLifecycleTests(unittest.TestCase):
+    def test_ready_and_latest_task_survive_status_flood(self):
+        from config.settings import service_signature
+
+        app = self.app()
+        value = {
+            "signature": service_signature(app.starting_settings),
+            "generation": ["gemini", "gemini-3.5-flash-lite"],
+            "transcription": ["gemini", "gemini-3.5-flash-lite"],
+            "vad": False,
+        }
+        app.assistant_process.stdout = io.BytesIO(
+            b"GHOST_READY "
+            + json.dumps(value).encode()
+            + b"\n"
+            + b"GHOST_TASK processing\nGHOST_SESSION 2 3\n" * 100
+            + b"GHOST_TASK review\n"
+        )
+        read_service_status(app.assistant_process, app.service_updates)
+        self.assertLessEqual(app.service_updates.qsize(), 32)
+        ServiceActions._poll_process(app)
+        self.assertEqual(app.service_state, "running")
+        self.assertEqual(app.task_state, "review")
+        self.assertEqual(app.session_counts, (2, 3))
+
+    def test_stale_child_and_late_recording_cannot_override_current_phase(self):
+        app = self.app()
+        app.service_updates.put((app.assistant_process, ("task", "processing")))
+        app.service_updates.put((Mock(), ("task", "recording")))
+        ServiceActions._poll_process(app)
+        self.assertEqual(app.task_state, "processing")
+        app._stop_process()
+        self.assertEqual(app.task_state, "idle")
+        app.service_updates.put((app.assistant_process, ("task", "recording")))
+        ServiceActions._poll_process(app)
+        self.assertEqual(app.task_state, "idle")
+
     def test_startup_timeout_proceeds_to_bounded_shutdown(self):
         app = self.app()
         app.start_deadline = 1
@@ -156,8 +279,6 @@ class ServiceStatusLifecycleTests(unittest.TestCase):
         app.set_error.assert_not_called()
 
     def test_delete_credential_while_service_starting_stops_owned_process(self):
-        from unittest.mock import patch
-
         from ui.dashboard_actions import SettingsActions
 
         app = self.app()
@@ -211,6 +332,7 @@ class ServiceStatusLifecycleTests(unittest.TestCase):
             applied=None,
             running_settings=None,
             service_state="starting",
+            task_state="idle",
             live_state=None,
             session_counts=(0, 0),
             integrations=False,
@@ -279,10 +401,12 @@ class ServiceStatusLifecycleTests(unittest.TestCase):
         app.assistant_process.poll.return_value = 7
         app.assistant_process.stdin.close.side_effect = BrokenPipeError
         app.session_counts = (4, 2)
+        app.task_state = "streaming"
         ServiceActions._poll_process(app)
         self.assertEqual(app.service_state, "error")
         self.assertIsNone(app.assistant_process)
         self.assertEqual(app.session_counts, (0, 0))
+        self.assertEqual(app.task_state, "idle")
         app.set_error.assert_called_once()
 
     def test_restart_before_poll_reaps_dead_child_even_with_broken_pipe(self):
