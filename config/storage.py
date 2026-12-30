@@ -29,7 +29,9 @@ def configuration_lock(path: Path, timeout: float = 10):
         # Never remove this sidecar: unlinking an actively locked inode permits
         # another process to acquire a different lock for the same target.
         descriptor = os.open(
-            str(path.resolve()) + ".lock", os.O_RDWR | os.O_CREAT, 0o600
+            str(path.resolve()) + ".lock",
+            os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
         )
         with os.fdopen(descriptor, "r+b") as stream:
             if os.fstat(stream.fileno()).st_size == 0:
@@ -82,7 +84,7 @@ def protect_staging(source: Path, staging: Path):
     if not source.exists():
         return
     if os.name != "nt":
-        os.chmod(staging, source.stat().st_mode & 0o777)
+        os.chmod(staging, source.stat().st_mode & 0o600)
         return
     import ctypes
     from ctypes import wintypes
