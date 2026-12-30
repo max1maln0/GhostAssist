@@ -263,13 +263,14 @@ class Settings(BaseSettings):
 
 
 def load_settings(path: Path = ENV_FILE):
-    from config.migration import migrate_env, read_version
+    from config.migration import SCHEMA_VERSION, migrate_env, read_version
     from config.storage import configuration_lock
 
     with configuration_lock(path):
-        read_version(path)
+        version = read_version(path)
         settings = Settings(_env_file=path)
-        migrate_env(path)
+        if version < SCHEMA_VERSION and path.exists():
+            migrate_env(path)
         return settings
 
 

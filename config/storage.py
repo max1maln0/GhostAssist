@@ -1,5 +1,8 @@
 """Bounded, reentrant cross-process configuration transactions."""
 
+import errno
+import hashlib
+import math
 import os
 import threading
 import time
@@ -13,11 +16,48 @@ _local = threading.local()
 
 
 @contextmanager
+def _writer_turn(key, deadline):
+    """Wait in the kernel rather than racing every writer on each polling tick."""
+    if os.name != "nt":
+        yield
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+    api.CreateMutexW.restype = wintypes.HANDLE
+    api.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    api.WaitForSingleObject.restype = wintypes.DWORD
+    api.ReleaseMutex.argtypes = (wintypes.HANDLE,)
+    api.CloseHandle.argtypes = (wintypes.HANDLE,)
+    name = "Local\\GhostAssist-Config-" + hashlib.sha256(os.fsencode(key)).hexdigest()
+    handle = api.CreateMutexW(None, False, name)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        remaining_ms = max(0, math.ceil((deadline - time.monotonic()) * 1000))
+        result = api.WaitForSingleObject(handle, remaining_ms)
+        if result == 258:  # WAIT_TIMEOUT
+            raise TimeoutError("Конфигурация занята другим процессом.")
+        if result not in (0, 0x80):  # WAIT_OBJECT_0 or WAIT_ABANDONED
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            yield
+        finally:
+            api.ReleaseMutex(handle)
+    finally:
+        api.CloseHandle(handle)
+
+
+@contextmanager
 def configuration_lock(path: Path, timeout: float = 10):
-    key = str(path.resolve()).casefold() if os.name == "nt" else str(path.resolve())
+    deadline = time.monotonic() + timeout
+    resolved = str(path.resolve())
+    key = resolved.casefold() if os.name == "nt" else resolved
     with _guard:
         lock = _locks.setdefault(key, threading.RLock())
-    if not lock.acquire(timeout=timeout):
+    if not lock.acquire(timeout=max(0, deadline - time.monotonic())):
         raise TimeoutError("Конфигурация занята другим процессом.")
     try:
         held = getattr(_local, "held", None)
@@ -26,28 +66,7 @@ def configuration_lock(path: Path, timeout: float = 10):
         if key in held:
             yield
             return
-        # Never remove this sidecar: unlinking an actively locked inode permits
-        # another process to acquire a different lock for the same target.
-        descriptor = os.open(
-            str(path.resolve()) + ".lock",
-            os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
-            0o600,
-        )
-        with os.fdopen(descriptor, "r+b") as stream:
-            if os.fstat(stream.fileno()).st_size == 0:
-                stream.write(b"\0")
-                stream.flush()
-            deadline = time.monotonic() + timeout
-            while True:
-                try:
-                    _file_lock(stream, True)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError(
-                            "Конфигурация занята другим процессом."
-                        ) from None
-                    time.sleep(0.01)
+        with _writer_turn(key, deadline), _locked_file(resolved, deadline):
             held.add(key)
             try:
                 if not path.exists() and any(
@@ -60,9 +79,38 @@ def configuration_lock(path: Path, timeout: float = 10):
                 yield
             finally:
                 held.remove(key)
-                _file_lock(stream, False)
     finally:
         lock.release()
+
+
+@contextmanager
+def _locked_file(resolved, deadline):
+    # Keep the stable sidecar for earlier clients and other Windows sessions.
+    # Both flock and msvcrt can lock an empty file. Never write into a byte
+    # another process may already have locked between open and initialization.
+    descriptor = os.open(
+        resolved + ".lock",
+        os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    with os.fdopen(descriptor, "r+b") as stream:
+        while True:
+            try:
+                _file_lock(stream, True)
+                break
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        "Конфигурация занята другим процессом."
+                    ) from None
+                time.sleep(min(0.01, remaining))
+        try:
+            yield
+        finally:
+            _file_lock(stream, False)
 
 
 def _file_lock(stream, acquire):

@@ -1,3 +1,4 @@
+import errno
 import os
 import subprocess
 import sys
@@ -22,6 +23,44 @@ class TransactionTests(unittest.TestCase):
         self.path.write_text(
             "# keep\nGEMINI_API_KEY=private-test-key\n", encoding="utf-8"
         )
+
+    def test_current_schema_is_validated_once_without_reentering_migration(self):
+        from config.migration import read_version
+
+        self.path.write_text("SCHEMA_VERSION=2\nMEMORY_DEPTH=3\n", encoding="utf-8")
+        with patch("config.migration.read_version", wraps=read_version) as read:
+            self.assertEqual(load_settings(self.path).memory_depth, 3)
+        read.assert_called_once_with(self.path)
+
+    def test_noncontention_failure_surfaces_immediately_and_releases_writer(self):
+        failure = OSError(errno.EBADF, "bad handle")
+        with (
+            patch("config.storage._file_lock", side_effect=failure),
+            self.assertRaises(OSError) as raised,
+            configuration_lock(self.path, timeout=0.1),
+        ):
+            self.fail("unsupported locks must not enter the transaction")
+        self.assertIs(raised.exception, failure)
+        with configuration_lock(self.path, timeout=0.1):
+            pass
+
+    @unittest.skipUnless(os.name == "nt", "requires Windows byte-range locks")
+    def test_empty_sidecar_is_not_written_while_another_writer_holds_byte_zero(self):
+        import msvcrt
+
+        sidecar = Path(str(self.path) + ".lock")
+        with sidecar.open("w+b") as owner:
+            msvcrt.locking(owner.fileno(), msvcrt.LK_NBLCK, 1)
+            try:
+                with (
+                    self.assertRaises(TimeoutError),
+                    configuration_lock(self.path, timeout=0.03),
+                ):
+                    self.fail("a legacy writer holds the sidecar")
+            finally:
+                msvcrt.locking(owner.fileno(), msvcrt.LK_UNLCK, 1)
+        with configuration_lock(self.path, timeout=0.1):
+            self.assertEqual(sidecar.stat().st_size, 0)
 
     def test_parallel_process_migrations_and_patches_preserve_every_update(self):
         code = """
