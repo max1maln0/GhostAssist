@@ -28,6 +28,8 @@ def settings_for(scenario):
         generation_provider="gemini",
         transcription_provider="gemini",
         active_profile="ghostassist_shutdown_qa.md",
+        start_mode="TEST",
+        push_to_talk_review=False,
         vad_enabled=scenario == "vad",
         audio_mode="live_auto" if scenario == "live" else "push_to_talk",
         close_to_tray=False,

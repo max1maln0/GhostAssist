@@ -171,9 +171,11 @@ class GhostAssistApp:
                     and self.controller.active
                     and self.controller.active.request.task_id == task_id
                 ):
-                    self.review.submit()
-                    if self.review:
-                        self.hud.root.after(25, auto_submit)
+                    if self.future and not self.future.done():
+                        self.review.after(25, auto_submit)
+                    else:
+                        # Do not keep resubmitting while the user edits an empty field.
+                        self.review.submit()
 
             self.review.after(0, auto_submit)
 
@@ -491,5 +493,5 @@ def run_service(shutdown_notify=None):
         if sys.platform != "darwin":
             raise
         report_diagnostic(managed, "hotkeys", "input_permission")
-        return 4
+        return 7
     return 0

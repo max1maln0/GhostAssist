@@ -283,6 +283,7 @@ class DashboardApp(
         self.syncing_form = True
         try:
             PAGES[page][1].build(self, frame)
+            frame.finish_build()
         except Exception:
             del self.form_widgets[previous_widgets:]
             if page == "providers":
@@ -327,13 +328,12 @@ class DashboardApp(
         previous = self.current_page
         if previous is not None:
             # Move focus off the editor that is about to be covered.
+            self.pages[previous].active = False
             self.content.focus_set()
             self.nav_buttons[previous].configure(
                 fg_color="transparent", text_color=TEXT_MUTED
             )
-        if not frame._parent_frame.grid_info():
-            frame.grid(row=0, column=0, sticky="nsew")
-        frame._parent_frame.tkraise()
+        frame.show()
         self.current_page = page
         self.page_title.configure(text=PAGES[page][0])
         self.nav_buttons[page].configure(fg_color="#103934", text_color="#62EBC3")
@@ -358,7 +358,10 @@ class DashboardApp(
             self.applied
             and (
                 self.applied["signature"] != service_signature(self.settings)
-                or self.profile_restart is self.assistant_process
+                or (
+                    self.profile_restart is not None
+                    and self.profile_restart is self.assistant_process
+                )
             )
         )
 

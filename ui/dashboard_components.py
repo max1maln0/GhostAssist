@@ -89,6 +89,28 @@ class ScrollablePage(ctk.CTkScrollableFrame):
         self.scroll_bridge = ScrollbarBridge(self, self._scrollbar)
         self._parent_canvas.configure(yscrollcommand=self.scroll_bridge.set)
 
+    def finish_build(self):
+        # Stacked pages remain mapped. Tab must never reach an editor behind
+        # the active page, especially a masked API-key input.
+        self.active = False
+
+        def take_focus(_path):
+            return "" if self.active else 0
+
+        predicate = self.register(take_focus)
+        pending = list(self.winfo_children())
+        while pending:
+            child = pending.pop()
+            if isinstance(child, (tkinter.Entry, tkinter.Text)):
+                child.configure(takefocus=predicate)
+            pending.extend(child.winfo_children())
+
+    def show(self):
+        if not self._parent_frame.grid_info():
+            self.grid(row=0, column=0, sticky="nsew")
+        self._parent_frame.tkraise()
+        self.active = True
+
     def destroy(self):
         self.scroll_bridge.close()
         super().destroy()

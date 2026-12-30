@@ -389,6 +389,7 @@ class ServiceActions:
                         2: ("startup", "missing_credentials"),
                         3: ("startup", "already_running"),
                         4: ("hotkeys", "keyboard_hook"),
+                        7: ("hotkeys", "input_permission"),
                         5: ("startup", "configuration"),
                         6: ("hotkeys", "keyboard_stopped"),
                     }.get(code)

@@ -152,7 +152,11 @@ def render(app, state):
             "external": "Внешняя служба",
             "error": "Служба недоступна",
         }.get(state, "Начало сессии")
-        if state == "external":
+        if state == "starting":
+            guidance = "Проверяю настройки и регистрирую горячие клавиши."
+        elif state == "stopping":
+            guidance = "Останавливаю запись и освобождаю устройства."
+        elif state == "external":
             guidance = (
                 "Управление доступно в том экземпляре, из которого запущена служба."
             )
@@ -166,6 +170,8 @@ def render(app, state):
         guidance = "Нажмите «Завершить запись» для распознавания или отмените задачу."
     elif task == "review":
         guidance = "Можно исправить вопрос перед отправкой или отменить задачу."
+    elif task != "idle":
+        guidance = "Результат появится в HUD. При необходимости отмените задачу."
     elif muted:
         guidance = "Захват остановлен. Продолжите разговор или завершите Live."
     elif live:
@@ -190,14 +196,21 @@ def render(app, state):
         else "СЕССИЯ"
     )
     if known:
-        badge += "    /    " + MODES[mode]
+        badge += "    /    " + ("VAD" if vad else MODES[mode])
     _set(app.capture_badge, text=badge, text_color=ERROR if recording else ACCENT_GREEN)
     _set(app.overview_status, text=status)
     _set(app.guidance, text=guidance)
     _set(
         app.mode_button,
         text={"TEST": "Тест  ⇄", "INTERVIEW": "Интервью  ⇄"}.get(
-            context, "Сменить режим"
+            context,
+            (
+                "Старт · Интервью"
+                if settings.start_mode == "INTERVIEW"
+                else "Старт · Тест"
+            )
+            if known and not running
+            else "Сменить режим",
         ),
         state="normal"
         if running and context and not vad and task == "idle"
@@ -260,9 +273,15 @@ def render(app, state):
     ai = (
         "Ответ  ·  "
         + bindings["generation"][1]
-        + "\nРечь  ·  "
+        + "\nWAV  ·  "
         + bindings["transcription"][1]
     )
+    if (
+        known
+        and bindings["transcription"][0] == "gemini"
+        and settings.gemini_live_enabled
+    ):
+        ai += "\nLive  ·  " + settings.gemini_live_model
     audio = "Микрофон" if settings.audio_source == "microphone" else "Системный звук"
     device = settings.audio_device or (
         "выберите вход" if missing_input else "по умолчанию"

@@ -278,6 +278,11 @@ class AppTests(unittest.TestCase):
             ui.future.result(2)
             old_id = self.app.active.request.task_id
             ui.poll()
+            ui.hud.root.after.reset_mock()
+            review.return_value.after.call_args.args[1]()
+            review.return_value.submit.assert_called_once()
+            review.return_value.after.assert_called_once()
+            ui.hud.root.after.assert_not_called()
             review.return_value.submit.side_effect = lambda: review.call_args.args[2](
                 "auto"
             )

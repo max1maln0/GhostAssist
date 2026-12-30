@@ -308,6 +308,12 @@ class ServiceStatusLifecycleTests(unittest.TestCase):
         ServiceActions._poll_process(app)
         app.set_error.assert_called_once_with(diagnostic[1])
 
+    def test_denied_mac_input_permission_survives_separate_process_exit_poll(self):
+        app = self.app()
+        app.assistant_process.poll.return_value = 7
+        ServiceActions._poll_process(app)
+        self.assertIn("Мониторинг ввода", app.set_error.call_args.args[0])
+
     def app(self):
         import threading
 

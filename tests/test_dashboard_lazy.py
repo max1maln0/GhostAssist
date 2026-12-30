@@ -38,11 +38,15 @@ class LazyDashboardTests(unittest.TestCase):
         self.app.pages["providers"]._parent_canvas.yview_moveto(0.5)
         scroll = self.app.pages["providers"]._parent_canvas.yview()
         self.app.navigate("overview")
+        self.app.update()
+        hidden = self.app.key_controls["gemini"][0]._entry
+        self.assertEqual(int(self.app.tk.call("tk::FocusOK", hidden)), 0)
         for index in range(100):
             self.app.navigate(tuple(PAGES)[index % 7])
             self.app.update_idletasks()
         self.app.navigate("providers")
         self.app.update()
+        self.assertEqual(int(self.app.tk.call("tk::FocusOK", hidden)), 1)
         self.assertEqual(
             identities, {key: id(frame) for key, frame in self.app.pages.items()}
         )
