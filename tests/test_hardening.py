@@ -33,6 +33,13 @@ class ProfilePersistenceTests(unittest.TestCase):
 
 
 class DashboardRecoveryTests(unittest.TestCase):
+    def test_lowercase_environment_override_cannot_hide_a_key_deletion(self):
+        from ui.dashboard_settings import SettingsEditError, check_environment
+
+        with patch("ui.dashboard_settings.os.environ", {"gemini_api_key": "test-key"}):
+            with self.assertRaises(SettingsEditError):
+                check_environment({"GEMINI_API_KEY": ""})
+
     def test_environment_override_is_not_silently_saved(self):
         from config.settings import Settings
         from ui.dashboard_actions import safe_save

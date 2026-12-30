@@ -133,6 +133,40 @@ class ServiceDashboardTests(unittest.TestCase):
 
 
 class ServiceStatusLifecycleTests(unittest.TestCase):
+    def test_startup_timeout_proceeds_to_bounded_shutdown(self):
+        app = self.app()
+        app.start_deadline = 1
+        ServiceActions._poll_process(app)
+        self.assertEqual(app.service_state, "stopping")
+        app.assistant_process.stdin.close.assert_called_once()
+        app.stopping_until = 1
+        ServiceActions._poll_process(app)
+        app.assistant_process.kill.assert_called_once()
+        app.set_error.assert_called_once()
+
+    def test_stop_during_startup_resets_status_and_rejects_late_ready(self):
+        app = self.app()
+        app.start_deadline = 1
+        app._stop_process()
+        app.service_updates.put((app.assistant_process, ("ready", {})))
+        ServiceActions._poll_process(app)
+        self.assertIsNone(app.applied)
+        self.assertIsNone(app.start_deadline)
+        app.set_error.assert_not_called()
+
+    def test_delete_credential_while_service_starting_stops_owned_process(self):
+        from unittest.mock import patch
+
+        from ui.dashboard_actions import SettingsActions
+
+        app = self.app()
+        app.key_controls = {"gemini": (Mock(), None, None)}
+        app.request_save = lambda changes, done: done(True)
+        app.applied_providers = lambda: ServiceActions.applied_providers(app)
+        with patch("ui.dashboard_actions.messagebox.askyesno", return_value=True):
+            SettingsActions.delete_key(app, "gemini")
+        app.assistant_process.stdin.close.assert_called_once()
+
     def test_early_start_is_retried_after_background_registration(self):
         app = self.app()
         app.assistant_process = None

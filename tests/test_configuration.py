@@ -12,6 +12,26 @@ from config.settings import Settings, load_settings, validate_hotkeys
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_delete_removes_existing_mixed_case_secrets_from_disk(self):
+        self.path.write_text(
+            "SCHEMA_VERSION=2\ngemini_api_key=old-secret # keep\n"
+            "GEMINI_API_KEY=current-secret\nunknown=value\n",
+            encoding="utf-8",
+        )
+        update_env({"GEMINI_API_KEY": ""}, self.path)
+        written = self.path.read_text(encoding="utf-8")
+        self.assertNotIn("secret", written)
+        self.assertIn("# keep", written)
+        self.assertIn("unknown=value", written)
+        self.assertFalse(load_settings(self.path).has_api_key)
+
+    def test_existing_explicit_assignment_beats_implicit_new_audio_default(self):
+        custom = "<ctrl>+<shift>+<f11>"
+        settings = Settings(_env_file=None, hotkey_mode=custom)
+        validate_hotkeys(settings)
+        self.assertEqual(settings.hotkey_mode, custom)
+        self.assertNotEqual(settings.hotkey_audio, custom)
+
     def test_live_default_uses_second_bank_when_first_is_full(self):
         names = [
             name

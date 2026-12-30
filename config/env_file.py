@@ -7,7 +7,7 @@ from pathlib import Path
 
 from dotenv.parser import parse_stream
 
-from config.settings import ENV_FILE
+from config.settings import ENV_FILE, Settings
 from config.storage import configuration_lock, protect_staging, replace_file
 
 INLINE_COMMENT = re.compile(
@@ -45,15 +45,18 @@ def _update_env(values: dict[str, str], path: Path):
         try:
             protect_staging(path, temp)
             pending = dict(values)
+            # BaseSettings reads field names case-insensitively. Replace all
+            # spellings of a known field, including obsolete copies of secrets.
+            fields = {
+                name.lower(): name
+                for name in values
+                if name.lower() in Settings.model_fields
+            }
             if path.exists():
                 with path.open(encoding="utf-8-sig", newline="") as source:
                     for entry in parse_stream(source):
                         original = entry.original.string
-                        key = (
-                            "SCHEMA_VERSION"
-                            if entry.key and entry.key.upper() == "SCHEMA_VERSION"
-                            else entry.key
-                        )
+                        key = fields.get((entry.key or "").lower(), entry.key)
                         if key not in values:
                             output.write(original)
                             continue

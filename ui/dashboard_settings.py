@@ -50,8 +50,9 @@ def validate_bindings(settings):
 
 
 def check_environment(values):
+    environment = {name.lower(): value for name, value in os.environ.items()}
     for key, value in values.items():
-        if key in os.environ and os.environ[key] != value:
+        if key.lower() in environment and environment[key.lower()] != value:
             raise SettingsEditError(
                 f"Параметр {key} задан переменной окружения. Измените или удалите её перед сохранением."
             )

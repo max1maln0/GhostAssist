@@ -117,6 +117,7 @@ class Settings(BaseSettings):
             )
 
         new_names = (
+            "hotkey_audio",
             "hotkey_live",
             "hotkey_live_pause",
             "hotkey_live_answer",

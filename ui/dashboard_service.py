@@ -121,11 +121,12 @@ def read_service_status(process, updates):
 
 class ServiceActions:
     def applied_providers(self):
-        return (
-            {self.applied[purpose][0] for purpose in ("generation", "transcription")}
-            if self.applied
-            else set()
-        )
+        purposes = ("generation", "transcription")
+        if self.applied:
+            return {self.applied[purpose][0] for purpose in purposes}
+        if self.service_state == "starting" and self.starting_settings:
+            return {self.starting_settings.resolve_binding(p)[0] for p in purposes}
+        return set()
 
     def _service_running(self):
         return bool(self.assistant_process and self.assistant_process.poll() is None)
@@ -135,6 +136,7 @@ class ServiceActions:
             close_input(self.assistant_process)
             self.assistant_process = self.running_settings = self.applied = None
             self.session_counts, self.live_state = (0, 0), None
+            self.conversation_state = self.starting_settings = None
             self.stopping_until = self.start_deadline = None
             self.service_state = "stopped"
         if self.closing or self.service_state in ("starting", "stopping"):
@@ -244,11 +246,9 @@ class ServiceActions:
     def _stop_process(self):
         if self.assistant_process and self.stopping_until is None:
             self.service_state = "stopping"
+            self.start_deadline = None
             self.stopping_until = time.monotonic() + 4
-            try:
-                self.assistant_process.stdin.close()
-            except OSError:
-                pass
+            close_input(self.assistant_process)
             self.refresh_summary()
 
     def _reset_session(self):
@@ -339,7 +339,7 @@ class ServiceActions:
             if code is not None:
                 close_input(process)
                 self.assistant_process = None
-                self.running_settings = self.applied = None
+                self.running_settings = self.applied = self.starting_settings = None
                 self.session_counts = (0, 0)
                 self.live_state = None
                 self.conversation_state = None
