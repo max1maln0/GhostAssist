@@ -1,6 +1,7 @@
 """Verify our own windows' affinity flags without capturing any screen content."""
 
 import ctypes
+import gc
 import sys
 import tkinter as tk
 import unittest
@@ -73,12 +74,19 @@ class ReviewTests(unittest.TestCase):
             if "display" in str(exc).lower():
                 self.skipTest("Tk display unavailable")
             raise
-        self.addCleanup(self.root.destroy)
+        self.addCleanup(self.close)
         self.root.withdraw()
         self.send, self.cancel = Mock(), Mock()
         self.review = TranscriptReview(self.root, " Вопрос? ", self.send, self.cancel)
-        self.addCleanup(self.review.destroy)
         self.review.root.update()
+
+    def close(self):
+        if hasattr(self, "review"):
+            self.review.destroy()
+            del self.review
+        self.root.destroy()
+        del self.root
+        gc.collect()
 
     def test_edit_invalid_question_and_retry(self):
         editor = self.review.editor

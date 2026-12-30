@@ -1,8 +1,10 @@
 """Lazy-page and warm-navigation integration regression."""
 
+import gc
 import os
 import tempfile
 import unittest
+import weakref
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
@@ -25,7 +27,25 @@ class LazyDashboardTests(unittest.TestCase):
             start_integrations=False,
         )
         self.app.update()
-        self.addCleanup(self.app.destroy)
+        self.addCleanup(self.close)
+
+    def close(self):
+        if not hasattr(self, "app"):
+            return
+        self.app.destroy()
+        del self.app
+        gc.collect()
+
+    def test_destroy_releases_tcl_bindings_and_root(self):
+        import customtkinter as ctk
+
+        root = weakref.ref(self.app)
+        self.app.destroy()
+        self.assertFalse(any(var.trace_info() for var in self.app.variables.values()))
+        self.assertFalse(ctk.ScalingTracker.update_loop_running)
+        self.assertFalse(ctk.AppearanceModeTracker.update_loop_running)
+        self.close()
+        self.assertIsNone(root())
 
     def test_only_overview_constructed_and_100_transitions_reuse_widgets(self):
         self.assertEqual(tuple(self.app.pages), ("overview",))

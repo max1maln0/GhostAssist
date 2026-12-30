@@ -306,11 +306,12 @@ class SettingsActions:
             return
         self.refresh_devices_button.configure(state="disabled")
         source = self.variable("AUDIO_SOURCE").get()
+        capture = self.audio_capture
 
         def scan():
             if source == "microphone":
-                return self.audio_capture.list_devices(source)
-            return self.audio_capture.list_devices()
+                return capture.list_devices(source)
+            return capture.list_devices()
 
         def finished(devices, error):
             self.refresh_devices_button.configure(state="normal")
@@ -359,6 +360,5 @@ class SettingsActions:
                 else "Устройство передаёт аудиоданные."
             )
 
-        self.device_jobs.submit(
-            lambda: self.audio_capture.check_device(source, device), finished
-        )
+        capture = self.audio_capture
+        self.device_jobs.submit(lambda: capture.check_device(source, device), finished)

@@ -1,6 +1,7 @@
 """Real CustomTkinter integration tests with isolated .env/profiles and fake I/O."""
 
 import faulthandler
+import gc
 import os
 import tempfile
 import time
@@ -45,6 +46,8 @@ class DashboardGuiTests(unittest.TestCase):
         for runner in (self.app.save_jobs, self.app.probe_jobs, self.app.device_jobs):
             runner.close()
         self.app.destroy()
+        del self.app
+        gc.collect()
         self.assertEqual(self.errors, [])
 
     def pump(self, runner):

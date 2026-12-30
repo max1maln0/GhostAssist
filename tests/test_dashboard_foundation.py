@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -130,6 +131,22 @@ class SettingsEditorTests(unittest.TestCase):
 
 
 class BackgroundJobTests(unittest.TestCase):
+    def test_idle_worker_releases_completion_target_on_poll_thread(self):
+        runner = JobRunner()
+        self.addCleanup(runner.close)
+        released = []
+
+        class View:
+            def receive(self, result, error):
+                pass
+
+        view = View()
+        weakref.finalize(view, lambda: released.append(threading.get_ident()))
+        runner.submit(lambda: True, view.receive)
+        del view
+        finish(runner)
+        self.assertEqual(released, [threading.get_ident()])
+
     def test_bounded_worker_and_main_thread_delivery(self):
         runner = JobRunner()
         main = threading.get_ident()

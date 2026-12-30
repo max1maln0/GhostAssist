@@ -1,5 +1,6 @@
 """Local Tk rendering and selection geometry, with no screen or provider access."""
 
+import gc
 import tkinter as tk
 import unittest
 from types import SimpleNamespace
@@ -19,7 +20,7 @@ class HudTests(unittest.TestCase):
                 self.skipTest("Tk display unavailable")
             raise
         self.root = self.hud.root
-        self.addCleanup(self.root.destroy)
+        self.addCleanup(self.close)
         self.root.attributes("-alpha", 0.0)
         self.widget = self.hud.text_widget
         self.errors = []
@@ -28,6 +29,12 @@ class HudTests(unittest.TestCase):
 
     def tearDown(self):
         self.assertEqual(self.errors, [])
+
+    def close(self):
+        self.root.destroy()
+        del self.widget, self.root, self.hud
+        # Finalize cycles before another suite can run GC on a worker thread.
+        gc.collect()
 
     def test_idle_render_coalesces_burst_and_preserves_scroll(self):
         answer = "".join(f"Строка {i}\n" for i in range(150))

@@ -253,11 +253,27 @@ class DashboardApp(
         self.toggle_assistant_process()
 
     def destroy(self):
+        if getattr(self, "destroying", False):
+            return
         self.destroying = True
         # Tcl timers can otherwise retain deleted widget callbacks across roots.
         for callback in self.tk.call("after", "info"):
             self.tk.call("after", "cancel", callback)
         super().destroy()
+        # A Tcl variable trace outlives its widgets. Remove our form bindings on
+        # the Tk thread while this interpreter still exists.
+        for variable in self.variables.values():
+            for modes, command in variable.trace_info():
+                variable.trace_remove(modes, command)
+        # CTk 5.2 keeps even destroyed roots in these two process-wide caches.
+        appearance, scaling = ctk.AppearanceModeTracker, ctk.ScalingTracker
+        if self in getattr(appearance, "app_list", ()):
+            appearance.app_list.remove(self)
+            if not appearance.app_list:
+                appearance.update_loop_running = False
+        getattr(scaling, "window_dpi_scaling_dict", {}).pop(self, None)
+        if not scaling.window_widgets_dict:
+            scaling.update_loop_running = False
 
     def _resize_footer(self, event):
         if event.widget is not self:
