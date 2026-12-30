@@ -1,7 +1,7 @@
 import sys
 import tkinter as tk
 
-from ui.snipping_tool import exclude_from_capture, window_handle
+from ui.window_privacy import WindowPrivacy, apply_window_privacy, window_handle
 
 # Win32 константы
 GWL_EXSTYLE = -20
@@ -23,6 +23,7 @@ class StealthHUD:
         self.root = tk.Tk()
         self._setup_window()
         self._setup_widgets()
+        self.window_privacy = WindowPrivacy.UNSUPPORTED
         if sys.platform == "win32":
             self._apply_win32_styles()
         self.text_widget.bind("<Configure>", self._on_layout)
@@ -105,12 +106,13 @@ class StealthHUD:
         user32 = ctypes.windll.user32
         user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
         user32.SetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int, ctypes.c_long)
-        if not exclude_from_capture(hwnd):
-            print("Windows не применил ограничение захвата HUD.")
         style = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
         user32.SetWindowLongW(
             hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT
         )
+        self.window_privacy = apply_window_privacy(self.root)
+        if self.window_privacy.warning:
+            self.hint_label.configure(text=self.window_privacy.warning, fg="#f59e0b")
 
     def _on_layout(self, event):
         if event.width > 1 and event.width != self._text_width:

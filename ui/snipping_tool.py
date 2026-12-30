@@ -3,25 +3,7 @@ import tkinter as tk
 
 import mss
 
-
-def window_handle(root):
-    import ctypes
-    from ctypes import wintypes
-
-    get_ancestor = ctypes.windll.user32.GetAncestor
-    get_ancestor.argtypes = (wintypes.HWND, wintypes.UINT)
-    get_ancestor.restype = wintypes.HWND
-    return get_ancestor(root.winfo_id(), 2) or root.winfo_id()
-
-
-def exclude_from_capture(hwnd):
-    import ctypes
-    from ctypes import wintypes
-
-    affinity = ctypes.windll.user32.SetWindowDisplayAffinity
-    affinity.argtypes = (wintypes.HWND, wintypes.DWORD)
-    affinity.restype = wintypes.BOOL
-    return affinity(hwnd, 0x11) or affinity(hwnd, 0x01)
+from ui.window_privacy import apply_window_privacy, window_handle
 
 
 class SnippingOverlay:
@@ -84,7 +66,7 @@ class SnippingOverlay:
         b = self.bounds
         if not position(hwnd, -1, b["left"], b["top"], b["width"], b["height"], 0x40):
             raise OSError("SetWindowPos")
-        exclude_from_capture(hwnd)
+        self.window_privacy = apply_window_privacy(self.root)
 
     def press(self, event):
         self.start = event.x, event.y
