@@ -56,6 +56,8 @@ class DashboardGuiTests(unittest.TestCase):
         self.app.update()
 
     def test_navigation_and_responsive_footer(self):
+        # Exercise the actual controls while the contextual footer is visible.
+        self.app.variable("MEMORY_DEPTH").set("4")
         for page, frame in self.app.pages.items():
             self.app.navigate(page)
             self.app.update()
@@ -64,6 +66,7 @@ class DashboardGuiTests(unittest.TestCase):
         self.app.geometry("780x560")
         self.app.update()
         self.app.update_idletasks()
+        self.assertTrue(self.app.footer.winfo_ismapped())
         self.assertEqual(self.app.apply_button.grid_info()["row"], 2)
         for widget in (
             self.app.apply_button,
@@ -246,6 +249,7 @@ class DashboardGuiTests(unittest.TestCase):
     def test_logical_scaling_125_and_150_keeps_actions_inside_window(self):
         import customtkinter as ctk
 
+        self.app.variable("MEMORY_DEPTH").set("4")
         try:
             for factor in (1.25, 1.5):
                 ctk.set_widget_scaling(factor)
@@ -254,6 +258,7 @@ class DashboardGuiTests(unittest.TestCase):
                 for page in self.app.pages:
                     self.app.navigate(page)
                     self.app.update()
+                    self.assertTrue(self.app.footer.winfo_ismapped())
                     for widget in (
                         self.app.apply_button,
                         self.app.cancel_button,
