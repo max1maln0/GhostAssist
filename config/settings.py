@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     vad_sensitivity: int = Field(2, ge=0, le=3)
     memory_enabled: bool = True
     memory_depth: int = Field(6, ge=1, le=10)
+    start_mode: Literal["TEST", "INTERVIEW"] = "TEST"
+    brief_answers: bool = False
     close_to_tray: bool = True
     hotkey_dashboard: str = "<ctrl>+<shift>+<f9>"
     hotkey_screen: str = "<alt>+q"
@@ -210,7 +212,11 @@ class Settings(BaseSettings):
         from config.groups import ConfigurationGroups
 
         return ConfigurationGroups(
-            application={"schema_version": self.schema_version},
+            application={
+                "schema_version": self.schema_version,
+                "start_mode": self.start_mode,
+                "brief_answers": self.brief_answers,
+            },
             tasks={"timeout": self.task_timeout},
             audio={
                 "device": self.audio_device,

@@ -12,6 +12,15 @@ from config.settings import Settings, load_settings, validate_hotkeys
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_interview_preferences_are_optional_and_persist_without_migration(self):
+        update_env({"START_MODE": "INTERVIEW", "BRIEF_ANSWERS": "true"}, self.path)
+        settings = load_settings(self.path)
+        self.assertEqual(settings.groups.application.start_mode, "INTERVIEW")
+        self.assertTrue(settings.groups.application.brief_answers)
+        self.assertEqual(settings.schema_version, 2)
+        with self.assertRaises(ValidationError):
+            Settings(_env_file=None, start_mode="invalid")
+
     def test_delete_removes_existing_mixed_case_secrets_from_disk(self):
         self.path.write_text(
             "SCHEMA_VERSION=2\ngemini_api_key=old-secret # keep\n"

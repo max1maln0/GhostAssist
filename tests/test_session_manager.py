@@ -3,9 +3,9 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from types import SimpleNamespace
 from unittest.mock import patch
 
+from config.settings import Settings
 from core.context_manager import ContextManager
 from core.session_manager import Interaction, SessionManager
 
@@ -20,7 +20,9 @@ class SessionTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             missing = Path(directory) / "missing.md"
             with patch("core.context_manager.profile_path", return_value=missing):
-                context = ContextManager(SimpleNamespace(active_profile=missing.name))
+                context = ContextManager(
+                    Settings(_env_file=None, active_profile=missing.name)
+                )
         self.assertFalse(context.legend_text)
         self.assertIn("не указан", context.get_system_prompt("INTERVIEW"))
 
@@ -29,10 +31,24 @@ class SessionTests(unittest.TestCase):
             path = Path(directory) / "example_legend.md"
             path.write_text("test-only profile", encoding="utf-8")
             with patch("core.context_manager.profile_path", return_value=path):
-                context = ContextManager(SimpleNamespace(active_profile=path.name))
+                context = ContextManager(
+                    Settings(_env_file=None, active_profile=path.name)
+                )
         self.assertIn("Учебный пример", context.get_system_prompt("INTERVIEW"))
         self.assertIn("test-only profile", context.get_system_prompt("INTERVIEW"))
         self.assertNotIn("test-only profile", context.get_system_prompt("TEST"))
+
+    def test_interview_start_and_concise_instruction_preserve_test_prompt(self):
+        default = ContextManager(Settings(_env_file=None))
+        custom = ContextManager(
+            Settings(_env_file=None, start_mode="INTERVIEW", brief_answers=True)
+        )
+        self.assertEqual(default.mode, "TEST")
+        self.assertEqual(custom.mode, "INTERVIEW")
+        self.assertIn("2–3", custom.get_system_prompt())
+        self.assertNotIn("2–3", default.get_system_prompt("INTERVIEW"))
+        custom.toggle_mode()
+        self.assertEqual(custom.get_system_prompt(), default.get_system_prompt())
 
     def test_limits_and_modes(self):
         manager = SessionManager(depth=2, max_chars=12)

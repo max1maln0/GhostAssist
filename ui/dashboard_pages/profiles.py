@@ -13,6 +13,22 @@ from ui.dashboard_theme import BORDER_COLOR, SURFACE_INNER
 
 
 def build(app, parent):
+    interview = card(parent, "Подготовка к собеседованию")
+    choice(
+        app,
+        interview,
+        "START_MODE",
+        "Режим при запуске",
+        ("TEST", "INTERVIEW"),
+        "Для диалога в Live и разбора задач выберите INTERVIEW. Ручная запись всегда использует INTERVIEW.",
+    )
+    switch(
+        app,
+        interview,
+        "BRIEF_ANSWERS",
+        "Короткие ответы",
+        "В INTERVIEW модель получит просьбу уложиться в 2–3 предложения. Формат тестов не изменится.",
+    )
     body = card(
         parent,
         "Markdown-профили",

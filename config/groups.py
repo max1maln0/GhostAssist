@@ -11,6 +11,8 @@ class Group(BaseModel):
 
 class ApplicationConfig(Group):
     schema_version: int
+    start_mode: Literal["TEST", "INTERVIEW"]
+    brief_answers: bool
 
 
 class TaskConfig(Group):
