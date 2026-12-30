@@ -513,7 +513,8 @@ class SettingsTests(unittest.TestCase):
                 "<cmd>+l",
             ):
                 with self.subTest(combo=combo), self.assertRaises(ValueError):
-                    validate_hotkeys(settings, {"hotkey_screen": combo})
+                    with patch("config.settings.sys.platform", "win32"):
+                        validate_hotkeys(settings, {"hotkey_screen": combo})
 
     def test_profiles_reject_traversal_and_reserved_names(self):
         for name in (

@@ -1,6 +1,5 @@
 """Gemini adapter implementing the provider contracts."""
 
-from core.contracts import ProviderCapabilities
 from core.provider_contracts import (
     GenerationRequest,
     GenerationResult,
@@ -8,14 +7,12 @@ from core.provider_contracts import (
     TranscriptionResult,
 )
 from core.provider_routing import TRANSCRIPTION_INSTRUCTION, TRANSCRIPTION_PROMPT
-from providers.gemini_catalog import validate_model
+from providers.gemini_catalog import GEMINI_ADAPTER, validate_model
 from providers.gemini_client import GeminiClient, GenerationError
 
 
 class GeminiProvider:
-    capabilities = ProviderCapabilities(
-        text=True, images=True, audio=True, streaming=True
-    )
+    capabilities = GEMINI_ADAPTER
 
     def __init__(self, settings, model=None):
         self.client = GeminiClient(settings, model=model)

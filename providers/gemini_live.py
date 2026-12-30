@@ -4,9 +4,6 @@ import asyncio
 from contextlib import AsyncExitStack
 from time import monotonic
 
-from google import genai
-from google.genai import types
-
 from core.streaming_stt import Transcript
 
 
@@ -15,7 +12,7 @@ class LiveUnavailable(RuntimeError):
 
 
 class GeminiLiveSTT:
-    def __init__(self, settings, client_factory=genai.Client):
+    def __init__(self, settings, client_factory=None):
         self.settings = settings
         self.client_factory = client_factory
 
@@ -35,13 +32,17 @@ class GeminiLiveSTT:
         asyncio.run(until_cancelled())
 
     async def _run(self, take_pcm, emit, status, cancel):
+        from google import genai
+        from google.genai import types
+
+        make_client = self.client_factory or genai.Client
         sequence = 0
         for attempt in range(3):
             if cancel.is_set():
                 return
             try:
                 async with AsyncExitStack() as stack:
-                    client = self.client_factory(
+                    client = make_client(
                         api_key=self.settings.gemini_api_key.get_secret_value()
                     )
                     api = await stack.enter_async_context(client.aio)

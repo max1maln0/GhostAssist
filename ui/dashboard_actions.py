@@ -41,7 +41,7 @@ def safe_save(current, values, path, prepare):
         return SaveOutcome(error="Проверьте значения полей: " + fields)
     except (OSError, RuntimeError, ValueError):
         return SaveOutcome(
-            error="Не удалось сохранить настройки или установить Windows hook."
+            error="Не удалось сохранить настройки или зарегистрировать сочетание клавиш."
         )
 
 

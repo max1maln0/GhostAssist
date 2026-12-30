@@ -80,6 +80,7 @@ class ServiceDashboardTests(unittest.TestCase):
         reader, writer = os.pipe()
         app = SimpleNamespace(
             enqueue=Mock(),
+            shutdown_notify=Mock(),
             hud=SimpleNamespace(
                 toggle_visibility=object(), toggle_dock_position=object()
             ),

@@ -1,4 +1,5 @@
 import os
+import sys
 import threading
 import time
 import unittest
@@ -44,11 +45,27 @@ class CaptureTests(unittest.TestCase):
     def test_escape_and_modifier_release_without_main_key(self):
         capture = HotkeyCapture()
         capture.press("Alt_R")
-        self.assertEqual(capture.display(), "Alt + ...")
+        self.assertEqual(
+            capture.display(),
+            "Option + ..." if sys.platform == "darwin" else "Alt + ...",
+        )
         capture.release("Alt_R")
         self.assertEqual(capture.display(), "Нажмите комбинацию...")
         self.assertEqual(capture.press("Escape"), ("cancel", None))
 
+    def test_macos_shortcuts_and_command_modifier(self):
+        with patch("config.settings.sys.platform", "darwin"):
+            settings = Settings(_env_file=None)
+            validate_hotkeys(settings)
+            capture = HotkeyCapture()
+            capture.press("Meta_L")
+            capture.press("q")
+            self.assertEqual(capture.display(), "Cmd + Q")
+            for key in ["<cmd>+q", "<cmd>+<tab>", "<cmd>+<shift>+3", "<ctrl>+a+b"]:
+                with self.assertRaisesRegex(HotkeyValidationError, "macOS"):
+                    validate_hotkeys(settings, {"hotkey_screen": key})
+
+    @patch("config.settings.sys.platform", "win32")
     def test_detailed_conflicts_and_unsupported_keys(self):
         with patch.dict(os.environ, {}, clear=True):
             settings = Settings(_env_file=None)
@@ -82,7 +99,7 @@ class CaptureTests(unittest.TestCase):
             with patch("ui.dashboard_hotkeys.messagebox.showwarning") as warning:
                 DashboardApp._reset_hotkey(app, "HOTKEY_DASHBOARD")
             app.request_save.assert_not_called()
-            self.assertIn("Фуллскрин скрин", warning.call_args.args[1])
+            self.assertIn("Снимок основного экрана", warning.call_args.args[1])
 
     def test_reset_saves_configured_default(self):
         with patch.dict(os.environ, {}, clear=True):
@@ -107,6 +124,7 @@ class CaptureTests(unittest.TestCase):
         reader, writer = os.pipe()
         app = SimpleNamespace(
             enqueue=Mock(),
+            shutdown_notify=Mock(),
             cancel=object(),
             close=object(),
             hotkeys_suspended=threading.Event(),

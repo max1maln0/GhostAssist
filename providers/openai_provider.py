@@ -9,7 +9,6 @@ import wave
 import httpx
 import openai
 
-from core.contracts import ProviderCapabilities
 from core.provider_contracts import (
     GenerationRequest,
     GenerationResult,
@@ -18,7 +17,7 @@ from core.provider_contracts import (
     TranscriptionResult,
 )
 from core.provider_routing import TRANSCRIPTION_PROMPT
-from providers.openai_catalog import OPENAI_MODEL_CAPABILITIES
+from providers.openai_catalog import OPENAI_ADAPTER, OPENAI_MODEL_CAPABILITIES
 
 # SDK verbose logging includes serialized private request bodies. Even an
 # inherited OPENAI_LOG=debug must not enable content diagnostics in this app.
@@ -59,9 +58,7 @@ def _status_error(status, code=None):
 
 
 class OpenAIProvider:
-    capabilities = ProviderCapabilities(
-        text=True, images=True, audio=True, streaming=True
-    )
+    capabilities = OPENAI_ADAPTER
 
     def __init__(self, settings, model):
         self.configuration = settings.groups.openai

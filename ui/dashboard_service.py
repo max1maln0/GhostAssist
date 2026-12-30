@@ -10,7 +10,7 @@ from tkinter import messagebox
 
 from config.settings import ROOT, load_settings, service_signature, validate_hotkeys
 from core.diagnostics import diagnostic_message
-from platform_adapters.windows.single_instance import SingleInstance
+from platform_adapters.runtime import SingleInstance
 from ui.dashboard_settings import validate_bindings
 
 
@@ -423,7 +423,7 @@ class ServiceActions:
     def on_closing(self):
         if not self._window_exists:
             self.after(30, self.on_closing)
-        elif self.settings.close_to_tray:
+        elif self.settings.close_to_tray and self.tray.ready.is_set():
             self.hide_dashboard()
         else:
             self.exit_app()

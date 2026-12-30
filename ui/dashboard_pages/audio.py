@@ -1,3 +1,5 @@
+import sys
+
 from ui.dashboard_components import (
     DeferredOptionMenu,
     button,
@@ -70,7 +72,7 @@ def build(app, parent):
     )
     body = card(
         parent,
-        "Устройство захвата WASAPI",
+        "Устройство захвата",
         "Мониторинг начинается только после вашего действия. Учитывайте согласие участников разговора",
     )
 
@@ -86,7 +88,9 @@ def build(app, parent):
         "AUDIO_SOURCE",
         "Источник",
         ("loopback", "microphone"),
-        "loopback — системный звук, microphone — микрофон.",
+        "loopback — выберите виртуальный вход, на который направлен звук Mac. В списке есть и обычные микрофоны. Для микрофона выберите microphone."
+        if sys.platform == "darwin"
+        else "loopback — системный звук, microphone — микрофон.",
         command=source_changed,
     )
     app.variable("AUDIO_DEVICE")

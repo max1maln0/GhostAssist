@@ -1,6 +1,6 @@
 # ruff: noqa: E402 - protect native imports with the process boundary first.
 if __name__ == "__main__":
-    from platform_adapters.windows.process_guard import guarded_entry
+    from platform_adapters.runtime import guarded_entry
 
     def _bootstrap(shutdown_notify):
         from main import main
@@ -20,8 +20,8 @@ from time import monotonic
 from config.settings import load_settings, service_signature, validate_hotkeys
 from core.controller import ApplicationController, ViewKind
 from core.diagnostics import diagnostic_message
-from platform_adapters.windows.composition import build_dependencies, configure_dpi
-from platform_adapters.windows.single_instance import SingleInstance
+from platform_adapters.composition import build_dependencies, configure_dpi
+from platform_adapters.runtime import SingleInstance
 from ui.snipping_tool import SnippingOverlay
 from ui.stealth_hud import StealthHUD
 from ui.transcript_review import TranscriptReview
@@ -191,7 +191,9 @@ class GhostAssistApp:
                 self.cancel()
                 break
             if event.kind is ViewKind.DISPLAY:
-                if event.status == "LIVE · ЗАХВАТ АКТИВЕН" and not self.hud.is_visible:
+                if (event.status or "").startswith(
+                    ("LIVE · ЗАХВАТ АКТИВЕН", "СЛУШАЮ ", "VAD · ЗАПИСЬ")
+                ) and not self.hud.is_visible:
                     self.hud.toggle_visibility()
                 self.hud.update_text(event.text, event.status)
                 if event.diagnostic:
@@ -292,6 +294,7 @@ class GhostAssistApp:
                     self.enqueue(self.controller.answer_latest)
         except OSError:
             pass
+        self.shutdown_notify()
         self.enqueue(self.close)
 
     def run(self, managed):
@@ -382,6 +385,11 @@ class GhostAssistApp:
             try:
                 listener = self.hotkeys.create_keyboard(callbacks)
                 listener.start_verified()
+            except PermissionError:
+                if sys.platform == "darwin":
+                    raise
+                if attempt == 1:
+                    raise KeyboardStartupError from None
             except OSError:
                 if attempt == 1:
                     raise KeyboardStartupError from None
@@ -451,5 +459,11 @@ def run_service(shutdown_notify=None):
         if shutdown_notify is None
         else GhostAssistApp(settings, shutdown_notify=shutdown_notify)
     )
-    app.run(managed)
+    try:
+        app.run(managed)
+    except PermissionError:
+        if sys.platform != "darwin":
+            raise
+        report_diagnostic(managed, "hotkeys", "input_permission")
+        return 4
     return 0

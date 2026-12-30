@@ -2,8 +2,13 @@
 
 from types import MappingProxyType
 
+from core.contracts import ProviderCapabilities
 from core.model_capabilities import ModelCapabilities
 from core.provider_contracts import ProviderError, ProviderErrorCode
+
+GEMINI_ADAPTER = ProviderCapabilities(
+    text=True, images=True, audio=True, streaming=True
+)
 
 # Reviewed 2026-11-07, model-specific inputs:
 # https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite

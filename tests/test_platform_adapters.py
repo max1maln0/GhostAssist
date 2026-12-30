@@ -1,5 +1,7 @@
 import ast
 import io
+import subprocess
+import sys
 import threading
 import unittest
 from pathlib import Path
@@ -14,10 +16,36 @@ from core.llm_worker import LLMWorker
 from core.orchestrator import TaskOrchestrator
 from core.platform_contracts import ScreenCaptureError
 from main import GhostAssistApp
-from platform_adapters.windows.screen import WindowsScreenCapture
+from platform_adapters.screen import DesktopCapture, MacOSScreenCapture
 
 
 class PlatformTests(unittest.TestCase):
+    def test_composition_does_not_import_inactive_sdks(self):
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from platform_adapters.composition import build_dependencies; "
+                "from config.settings import Settings; import sys; "
+                "deps = build_dependencies(Settings(_env_file=None, gemini_api_key='offline', gemini_live_enabled=True)); "
+                "assert not {'google.genai','openai'} & sys.modules.keys(); deps.close()",
+            ],
+            check=True,
+            timeout=30,
+        )
+
+    def test_mac_denied_screen_permission_never_grabs(self):
+        quartz = Mock()
+        quartz.CGPreflightScreenCaptureAccess.return_value = False
+        with (
+            patch.dict(sys.modules, Quartz=quartz),
+            patch("platform_adapters.screen.mss.mss") as backend,
+        ):
+            with self.assertRaisesRegex(ScreenCaptureError, "macOS"):
+                MacOSScreenCapture(1280, 720).capture()
+            quartz.CGRequestScreenCaptureAccess.assert_called_once()
+            backend.assert_not_called()
+
     def test_core_has_no_windows_or_capture_imports(self):
         forbidden = {
             "ctypes",
@@ -52,15 +80,15 @@ class PlatformTests(unittest.TestCase):
         context = Mock()
         context.__enter__ = Mock(return_value=backend)
         context.__exit__ = Mock(return_value=False)
-        with patch("platform_adapters.windows.screen.mss.mss", return_value=context):
-            result = WindowsScreenCapture(1280, 720).capture(area)
+        with patch("platform_adapters.screen.mss.mss", return_value=context):
+            result = DesktopCapture(1280, 720).capture(area)
             backend.grab.assert_called_once_with(area)
             with Image.open(io.BytesIO(result)) as image:
                 self.assertEqual((image.format, image.size), ("JPEG", (20, 20)))
             with self.assertRaises(ScreenCaptureError):
-                WindowsScreenCapture(1280, 720).capture({**area, "width": 0})
+                DesktopCapture(1280, 720).capture({**area, "width": 0})
             with self.assertRaises(ScreenCaptureError):
-                WindowsScreenCapture(1280, 720).capture({**area, "width": 4000000})
+                DesktopCapture(1280, 720).capture({**area, "width": 4000000})
 
     def test_injected_adapters_drive_fullscreen_without_windows_devices(self):
         settings = Settings(_env_file=None)

@@ -2,7 +2,7 @@
 
 # ruff: noqa: E402 - protect native imports with the process boundary first.
 if __name__ == "__main__":
-    from platform_adapters.windows.process_guard import guarded_entry
+    from platform_adapters.runtime import guarded_entry
 
     def _bootstrap(shutdown_notify):
         from ui.dashboard import main
@@ -12,6 +12,7 @@ if __name__ == "__main__":
     raise SystemExit(guarded_entry(_bootstrap))
 
 import signal
+import sys
 from collections import deque
 from queue import Queue
 from threading import Event
@@ -28,9 +29,8 @@ from config.settings import (
     load_settings,
     service_signature,
 )
-from platform_adapters.windows.audio import WindowsAudioCapture
-from platform_adapters.windows.hotkeys import WindowsHotkeyBackend
-from platform_adapters.windows.single_instance import SingleInstance
+from platform_adapters.desktop import SystemAudio, SystemHotkeys
+from platform_adapters.runtime import SingleInstance
 from ui.dashboard_actions import SettingsActions
 from ui.dashboard_components import ScrollablePage, button, label
 from ui.dashboard_hotkeys import HotkeyActions
@@ -114,7 +114,7 @@ class DashboardApp(
             JobRunner(),
             JobRunner(),
         )
-        self.audio_capture, self.hotkeys = WindowsAudioCapture(), WindowsHotkeyBackend()
+        self.audio_capture, self.hotkeys = SystemAudio(), SystemHotkeys()
         self.tray_commands, self.service_updates = Queue(64), Queue(32)
         self.exit_requested = Event()
         self.tray, self.dashboard_hotkey = Tray(self._enqueue_tray), None
@@ -142,7 +142,12 @@ class DashboardApp(
         self.bind("<Configure>", self._resize_footer, add="+")
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
         if self.integrations:
-            self.tray.start()
+            try:
+                self.tray.start()
+            except Exception:  # noqa: BLE001 - never hide an unreachable window
+                self.set_error(
+                    "Значок недоступен. Управляйте приложением из Dashboard."
+                )
             self._bind_dashboard_hotkey()
         self.timings["construction_ms"] = (perf_counter() - started) * 1000
         self.after(100, self._poll_process)
@@ -482,7 +487,9 @@ class DashboardApp(
         def finished(result, error):
             if error:
                 self.set_error(
-                    "Не удалось зарегистрировать глобальную клавишу Dashboard."
+                    "Разрешите «Мониторинг ввода» в macOS, затем перезапустите GhostAssist."
+                    if sys.platform == "darwin"
+                    else "Не удалось зарегистрировать глобальную клавишу Dashboard."
                 )
             else:
                 listener, elapsed = result

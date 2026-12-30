@@ -40,9 +40,14 @@ class BackgroundTests(unittest.TestCase):
         app = SimpleNamespace(
             _window_exists=True,
             settings=SimpleNamespace(close_to_tray=True),
+            tray=SimpleNamespace(ready=threading.Event()),
             hide_dashboard=Mock(),
             exit_app=Mock(),
         )
+        DashboardApp.on_closing(app)
+        app.exit_app.assert_called_once()
+        app.exit_app.reset_mock()
+        app.tray.ready.set()
         DashboardApp.on_closing(app)
         app.hide_dashboard.assert_called_once()
         app.settings.close_to_tray = False
@@ -176,7 +181,9 @@ class BackgroundTests(unittest.TestCase):
 
     def test_parent_cancel_command_then_eof(self):
         reader, writer = os.pipe()
-        app = SimpleNamespace(enqueue=Mock(), cancel=object(), close=object())
+        app = SimpleNamespace(
+            shutdown_notify=Mock(), enqueue=Mock(), cancel=object(), close=object()
+        )
         thread = threading.Thread(
             target=GhostAssistApp.watch_parent, args=(app, reader)
         )
@@ -189,6 +196,7 @@ class BackgroundTests(unittest.TestCase):
             self.assertFalse(thread.is_alive())
             self.assertEqual(app.enqueue.call_args_list[0].args, (app.cancel,))
             self.assertEqual(app.enqueue.call_args_list[1].args, (app.close,))
+            app.shutdown_notify.assert_called_once()
         finally:
             if writer is not None:
                 os.close(writer)

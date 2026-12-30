@@ -11,6 +11,13 @@ MODIFIERS = {
     "shift_r": "shift",
     "alt_l": "alt",
     "alt_r": "alt",
+    "option_l": "alt",
+    "option_r": "alt",
+    "command": "cmd",
+    "command_l": "cmd",
+    "command_r": "cmd",
+    "meta_l": "cmd",
+    "meta_r": "cmd",
 }
 SPECIAL = {
     "escape": "esc",
@@ -34,7 +41,9 @@ class HotkeyCapture:
 
     def _combo(self):
         mods = {MODIFIERS[key] for key in self.held if key in MODIFIERS}
-        parts = [f"<{name}>" for name in ("ctrl", "shift", "alt") if name in mods]
+        parts = [
+            f"<{name}>" for name in ("ctrl", "shift", "alt", "cmd") if name in mods
+        ]
         if self.main_keys:
             key = SPECIAL.get(self.main_keys[-1], self.main_keys[-1])
             parts.append(key if len(key) == 1 else f"<{key}>")

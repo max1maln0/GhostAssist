@@ -1,6 +1,7 @@
-"""Explicit Windows composition; no service locator or DI framework."""
+"""Explicit desktop composition; no service locator or DI framework."""
 
 import ctypes
+import sys
 from dataclasses import dataclass
 
 from core.llm_worker import LLMWorker
@@ -13,14 +14,10 @@ from core.provider_registry import (
     ProviderRegistry,
 )
 from core.provider_routing import BoundGeneration, BoundTranscription
-from platform_adapters.windows.audio import WindowsAudioCapture
-from platform_adapters.windows.hotkeys import WindowsHotkeyBackend
-from platform_adapters.windows.screen import WindowsScreenCapture
-from providers.gemini import GeminiProvider
-from providers.gemini_catalog import GEMINI_MODEL_CAPABILITIES
+from platform_adapters.desktop import SystemAudio, SystemHotkeys, SystemScreen
+from providers.gemini_catalog import GEMINI_ADAPTER, GEMINI_MODEL_CAPABILITIES
 from providers.gemini_live import GeminiLiveSTT
-from providers.openai_catalog import OPENAI_MODEL_CAPABILITIES
-from providers.openai_provider import OpenAIProvider
+from providers.openai_catalog import OPENAI_ADAPTER, OPENAI_MODEL_CAPABILITIES
 
 
 @dataclass
@@ -41,20 +38,31 @@ class Dependencies:
 
 def build_dependencies(settings, *, registry=None, generation=None, transcription=None):
     if registry is None:
+        # Native hooks and the UI should not wait for both vendor SDKs.
+        def gemini(model):
+            from providers.gemini import GeminiProvider
+
+            return GeminiProvider(settings, model=model)
+
+        def openai(model):
+            from providers.openai_provider import OpenAIProvider
+
+            return OpenAIProvider(settings, model)
+
         registry = ProviderRegistry()
         registry.register(
             ProviderRegistration(
                 "gemini",
-                lambda model: GeminiProvider(settings, model=model),
-                GeminiProvider.capabilities,
+                gemini,
+                GEMINI_ADAPTER,
                 GEMINI_MODEL_CAPABILITIES,
             )
         )
         registry.register(
             ProviderRegistration(
                 "openai",
-                lambda model: OpenAIProvider(settings, model),
-                OpenAIProvider.capabilities,
+                openai,
+                OPENAI_ADAPTER,
                 OPENAI_MODEL_CAPABILITIES,
             )
         )
@@ -65,14 +73,14 @@ def build_dependencies(settings, *, registry=None, generation=None, transcriptio
         registry,
         transcription or ProviderBinding(*settings.resolve_binding("transcription")),
     )
-    screen = WindowsScreenCapture(settings.crop_width, settings.crop_height)
+    screen = SystemScreen(settings.crop_width, settings.crop_height)
     return Dependencies(
         orchestrator=TaskOrchestrator(),
         provider=provider,
         transcription=transcriber,
         screen=screen,
-        audio=WindowsAudioCapture(),
-        hotkeys=WindowsHotkeyBackend(),
+        audio=SystemAudio(),
+        hotkeys=SystemHotkeys(),
         llm=LLMWorker(settings, provider=provider, transcription=transcriber),
         registry=registry,
         streaming_stt=(
@@ -86,6 +94,8 @@ def build_dependencies(settings, *, registry=None, generation=None, transcriptio
 
 
 def configure_dpi():
+    if sys.platform != "win32":
+        return
     set_dpi_context = getattr(
         ctypes.windll.user32, "SetProcessDpiAwarenessContext", None
     )

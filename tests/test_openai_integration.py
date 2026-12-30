@@ -9,7 +9,7 @@ from test_stability import FakeGemini, chunk
 
 from config.settings import Settings
 from core.controller import ApplicationController, ViewKind
-from platform_adapters.windows.composition import build_dependencies
+from platform_adapters.composition import build_dependencies
 
 
 class OpenAIIntegrationTests(unittest.TestCase):

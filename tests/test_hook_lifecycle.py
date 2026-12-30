@@ -3,6 +3,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+if os.name != "nt":
+    raise unittest.SkipTest("Windows keyboard hook integration")
+
 from pynput import keyboard
 from pynput._util.win32 import SystemHook
 

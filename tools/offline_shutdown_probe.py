@@ -62,7 +62,7 @@ class MockProvider:
 def dependencies(settings, scenario):
     from core.llm_worker import LLMWorker
     from core.orchestrator import TaskOrchestrator
-    from platform_adapters.windows.hotkeys import WindowsHotkeyBackend
+    from platform_adapters.desktop import SystemHotkeys
 
     def record(stop, cancel, *args, on_segment=None, **kwargs):
         output = io.BytesIO()
@@ -84,7 +84,7 @@ def dependencies(settings, scenario):
         llm=LLMWorker(settings, MockProvider(scenario)),
         screen=SimpleNamespace(capture=lambda *args: b"offline-jpeg"),
         audio=SimpleNamespace(record=record, list_devices=lambda: []),
-        hotkeys=WindowsHotkeyBackend(),
+        hotkeys=SystemHotkeys(),
         close=lambda: None,
     )
 
@@ -105,7 +105,7 @@ def run(args, arm):
     if report:
         import json
 
-        guardian = arm.__self__.process.pid
+        guardian = getattr(getattr(arm.__self__, "process", None), "pid", None)
         with open(report, "a", encoding="utf-8") as output:
             output.write(
                 json.dumps({"owner": os.getpid(), "guardian": guardian}) + "\n"
@@ -211,6 +211,6 @@ if __name__ == "__main__":
     parser.add_argument("--tray-close", action="store_true")
     parser.add_argument("--managed", action="store_true")
     args = parser.parse_args()
-    from platform_adapters.windows.process_guard import guarded_entry
+    from platform_adapters.runtime import guarded_entry
 
     raise SystemExit(guarded_entry(lambda arm: run(args, arm)))

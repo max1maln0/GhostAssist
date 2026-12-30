@@ -2,7 +2,12 @@
 
 from types import MappingProxyType
 
+from core.contracts import ProviderCapabilities
 from core.model_capabilities import ModelCapabilities
+
+OPENAI_ADAPTER = ProviderCapabilities(
+    text=True, images=True, audio=True, streaming=True
+)
 
 # Reviewed 2026-11-07. Metadata is not inferred from model-name prefixes.
 # https://developers.openai.com/api/docs/models/gpt-5.6-terra

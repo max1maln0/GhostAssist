@@ -8,7 +8,7 @@ from PIL import Image
 from core.platform_contracts import ScreenCaptureError
 
 
-class WindowsScreenCapture:
+class DesktopCapture:
     def __init__(self, width, height):
         self.width, self.height = width, height
 
@@ -41,9 +41,24 @@ class WindowsScreenCapture:
             if area["width"] * area["height"] > 40_000_000:
                 raise ScreenCaptureError("Выберите меньшую область экрана.")
             shot = capture.grab(area)
+            if shot.size[0] * shot.size[1] > 40_000_000:
+                raise ScreenCaptureError("Выберите меньшую область экрана.")
             image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         if bbox is None:
             image.thumbnail((self.width, self.height))
         with io.BytesIO() as buffer:
             image.save(buffer, format="JPEG", quality=75)
             return buffer.getvalue()
+
+
+class MacOSScreenCapture(DesktopCapture):
+    def capture(self, bbox=None):
+        import Quartz
+
+        if not Quartz.CGPreflightScreenCaptureAccess():
+            Quartz.CGRequestScreenCaptureAccess()
+            if not Quartz.CGPreflightScreenCaptureAccess():
+                raise ScreenCaptureError(
+                    "Разрешите запись экрана в настройках конфиденциальности macOS и перезапустите приложение."
+                )
+        return super().capture(bbox)

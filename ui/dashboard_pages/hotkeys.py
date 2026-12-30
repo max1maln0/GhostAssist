@@ -41,7 +41,7 @@ def build(app, parent):
         app.hotkey_buttons[key] = capture
     label(
         body,
-        "Mouse 4 — полный снимок; Mouse 5 — запись звука. Системные сочетания Windows и дублирующиеся назначения запрещены.",
+        "Mouse 4 — полный снимок; Mouse 5 — запись звука. Системные сочетания и дублирующиеся назначения запрещены.",
         muted=True,
         size=12,
     ).pack(fill="x", pady=(14, 0))

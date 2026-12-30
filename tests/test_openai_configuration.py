@@ -11,7 +11,7 @@ from config.env_file import update_env
 from config.migration import ConfigurationError, migrate_env
 from config.settings import Settings, load_settings
 from main import run_service
-from platform_adapters.windows.composition import build_dependencies
+from platform_adapters.composition import build_dependencies
 from ui.dashboard import DashboardApp
 
 

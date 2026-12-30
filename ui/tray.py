@@ -1,10 +1,9 @@
 """System tray callbacks enqueue commands for the Tk thread."""
 
+import subprocess
+import sys
 from threading import Event, Thread
 from time import perf_counter
-
-import pystray
-from PIL import Image, ImageDraw
 
 
 class Tray:
@@ -16,6 +15,13 @@ class Tray:
         self.externally_running = False
         self.visible = True
         self.closing = False
+        self.enqueue = enqueue
+        self.icon = None
+
+    def _create_icon(self):
+        import pystray
+        from PIL import Image, ImageDraw
+
         image = Image.new("RGBA", (64, 64), (8, 14, 26, 255))
         draw = ImageDraw.Draw(image)
         draw.rounded_rectangle((12, 8, 52, 54), 16, fill=(16, 185, 129, 255))
@@ -24,7 +30,7 @@ class Tray:
         item = pystray.MenuItem
 
         def command(name):
-            return lambda icon, menu_item: enqueue(name)
+            return lambda icon, menu_item: self.enqueue(name)
 
         self.icon = pystray.Icon(
             "GhostAssist",
@@ -71,13 +77,19 @@ class Tray:
 
     def start(self):
         self.started_at = perf_counter()
+        self._create_icon()
 
         def setup(icon):
             self.ready_at = perf_counter()
             icon.visible = True
             self.ready.set()
 
-        self.icon.run_detached(setup=setup)
+        if sys.platform == "darwin":
+            # Tk already drives NSApplication. Only the main thread may touch AppKit.
+            self.icon.run_detached(setup=lambda icon: None)
+            setup(self.icon)
+        else:
+            self.icon.run_detached(setup=setup)
 
     def notify_hidden(self):
         if not self.hidden_explained:
@@ -87,11 +99,13 @@ class Tray:
                     "GhostAssist работает в трее. Для полного выхода выберите «Завершить GhostAssist».",
                     "Окно скрыто, приложение работает",
                 )
-            except (OSError, NotImplementedError):
+            except (OSError, NotImplementedError, subprocess.SubprocessError):
                 pass
 
     def stop(self):
         self.closing = True
+        if self.icon is None:
+            return
         if self.ready.is_set():
             self.icon.stop()
         else:

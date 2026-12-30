@@ -21,7 +21,7 @@ from core.provider_registry import (
     ProviderRegistration,
     ProviderRegistry,
 )
-from platform_adapters.windows.composition import build_dependencies
+from platform_adapters.composition import build_dependencies
 from providers.gemini import GeminiProvider
 from providers.gemini_catalog import GEMINI_MODEL_CAPABILITIES
 

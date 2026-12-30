@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Literal
 
@@ -274,9 +275,9 @@ def load_settings(path: Path = ENV_FILE):
 
 HOTKEY_LABELS = {
     "hotkey_dashboard": "Показать / скрыть Dashboard",
-    "hotkey_screen": "Фуллскрин скрин",
-    "hotkey_snip": "Снайпер (выделение)",
-    "hotkey_audio": "Звук (Loopback)",
+    "hotkey_screen": "Снимок основного экрана",
+    "hotkey_snip": "Выделить область",
+    "hotkey_audio": "Запись вопроса",
     "hotkey_mode": "TEST ↔ INTERVIEW",
     "hotkey_hud": "Скрыть / Показать HUD",
     "hotkey_cancel": "Отменить задачу",
@@ -298,8 +299,8 @@ def format_hotkey(value):
     names = {
         "ctrl": "Ctrl",
         "shift": "Shift",
-        "alt": "Alt",
-        "cmd": "Win",
+        "alt": "Option" if sys.platform == "darwin" else "Alt",
+        "cmd": "Cmd" if sys.platform == "darwin" else "Win",
         "page_up": "Page Up",
         "page_down": "Page Down",
         "esc": "Esc",
@@ -337,6 +338,18 @@ def validate_hotkeys(settings, overrides=None):
         "<cmd>+<tab>",
         "<cmd>+r",
     )
+    if sys.platform == "darwin":
+        blocked_combinations = (
+            "<cmd>+q",
+            "<cmd>+w",
+            "<cmd>+h",
+            "<cmd>+<tab>",
+            "<cmd>+<space>",
+            "<cmd>+<alt>+<esc>",
+            "<cmd>+<shift>+3",
+            "<cmd>+<shift>+4",
+            "<cmd>+<shift>+5",
+        )
     aliases = {
         Key.alt_l: Key.alt,
         Key.alt_r: Key.alt,
@@ -362,9 +375,12 @@ def validate_hotkeys(settings, overrides=None):
         keys = parse(value)
         if any(combo <= keys for combo in blocked):
             raise HotkeyValidationError(
-                f"Комбинация {format_hotkey(value)} зарезервирована Windows."
+                f"Комбинация {format_hotkey(value)} зарезервирована "
+                + ("macOS." if sys.platform == "darwin" else "Windows.")
             )
         modifiers = {Key.alt, Key.ctrl, Key.shift, Key.cmd}
+        if sys.platform == "darwin" and len(keys - modifiers) > 1:
+            raise HotkeyValidationError("Выберите одну основную клавишу для macOS.")
         if not keys - modifiers:
             raise HotkeyValidationError("Не удалось распознать клавишу.")
         if name in overrides and not keys & modifiers:

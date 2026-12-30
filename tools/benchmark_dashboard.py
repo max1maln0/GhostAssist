@@ -108,7 +108,7 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--integrations", action="store_true")
     args = parser.parse_args()
-    from platform_adapters.windows.process_guard import guarded_entry
+    from platform_adapters.runtime import guarded_entry
 
     def measured(arm):
         result = run(args.integrations, arm)

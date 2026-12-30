@@ -73,6 +73,10 @@ class HotkeyActions:
         def check():
             if not self.active_hotkey or self.hotkey_warning:
                 return
+            if os.name != "nt":
+                if self.focus_displayof() is None:
+                    self._end_hotkey_capture()
+                return
             user32 = ctypes.windll.user32
             user32.GetForegroundWindow.restype = wintypes.HWND
             user32.GetWindowThreadProcessId.argtypes = (
